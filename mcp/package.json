@@ -81,7 +81,7 @@
     "redis": "^6.2.1",
     "sharp": "0.35.5",
     "simple-git": "3.30.0",
-    "strut": "git+https://github.com/stakwork/strut.git#9369a9057e0b27c6d85ca98f09d35d6bb0f8c7c5",
+    "strut": "git+https://github.com/stakwork/strut.git#03dbfefe4a5a3cb66bd0250d615fe0b0334105f8",
     "tsx": "4.21.0",
     "uuid": "11.1.0",
     "zod": "4.6.5"
