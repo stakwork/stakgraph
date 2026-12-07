@@ -5,6 +5,7 @@ use regex::Regex;
 use shared::{Context, Error, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use tracing::{debug, info};
 
 type EdgeKey = (String, String, usize);
@@ -429,31 +430,38 @@ pub fn normalize_frontend_path(path: &str) -> Option<String> {
     Some(format!("/{}", normalized))
 }
 
-pub fn normalize_backend_path(path: &str) -> Option<String> {
-    let re_patterns = [
-        (r"<[^>]*:?[^>]+>", ":param"),
-        (r":[^/]+", ":param"),
-        (r"\{[^}]+\}", ":param"),
-        (r"\([^)]+\)", ":param"),
-        (r"\{[^}]+\?\}", ":param"),
-        (r"\[\.\.\.[^\]]+\]", ":param"),
-        (r"\[[^\]]+\]", ":param"),
-    ];
-
-    let mut normalized = path.to_string();
-    for (pattern, replacement) in re_patterns.iter() {
-        match Regex::new(pattern) {
-            Ok(re) => {
-                normalized = re.replace_all(&normalized, *replacement).to_string();
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "Failed to compile backend path regex '{}': {}",
-                    pattern,
-                    err
-                );
-            }
+/// The ways a framework writes a path parameter, compiled once: this runs for
+/// every endpoint on every request lookup, and compiling them on each call was
+/// most of the time linking a large repo's calls took.
+static BACKEND_PARAM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"<[^>]*:?[^>]+>",
+        r":[^/]+",
+        r"\{[^}]+\}",
+        r"\([^)]+\)",
+        r"\{[^}]+\?\}",
+        r"\[\.\.\.[^\]]+\]",
+        r"\[[^\]]+\]",
+    ]
+    .iter()
+    .filter_map(|pattern| match Regex::new(pattern) {
+        Ok(re) => Some(re),
+        Err(err) => {
+            tracing::warn!(
+                "Failed to compile backend path regex '{}': {}",
+                pattern,
+                err
+            );
+            None
         }
+    })
+    .collect()
+});
+
+pub fn normalize_backend_path(path: &str) -> Option<String> {
+    let mut normalized = path.to_string();
+    for re in BACKEND_PARAM_PATTERNS.iter() {
+        normalized = re.replace_all(&normalized, ":param").to_string();
     }
 
     // Remove trailing slashes except for root path

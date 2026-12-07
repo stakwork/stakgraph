@@ -307,6 +307,7 @@ impl Repo {
         let mut i = 0;
         let total_files = files.len();
         let mut ret = Vec::new();
+        let max_file_size = max_file_size();
         // let mut i = 0;
         for filepath in files {
             i += 1;
@@ -318,7 +319,7 @@ impl Repo {
             let file_name = filename.display().to_string();
             let meta = fs::metadata(&filepath).await?;
             let mut skip_reason: Option<&str> = None;
-            let code = if meta.len() > MAX_FILE_SIZE {
+            let code = if meta.len() > max_file_size {
                 debug!("Skipping large file: {:?}", filename);
                 skip_reason = Some("too_large");
                 "".to_string()

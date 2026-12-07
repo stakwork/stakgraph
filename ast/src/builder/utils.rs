@@ -12,6 +12,15 @@ use std::time::Instant;
 
 pub const MAX_FILE_SIZE: u64 = 500_000;
 
+/// The largest file that is parsed, in bytes: `MAX_FILE_SIZE` in the
+/// environment, else 500 KB. A larger file gets its File node and nothing else.
+pub fn max_file_size() -> u64 {
+    std::env::var("MAX_FILE_SIZE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MAX_FILE_SIZE)
+}
+
 pub struct StageRunner<'a> {
     repo: &'a Repo,
     pub name: &'static str,

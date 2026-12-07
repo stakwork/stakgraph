@@ -8,6 +8,7 @@ mod changes;
 mod completions;
 mod deps;
 mod git;
+mod graph;
 mod impact;
 mod output;
 mod overview;
@@ -58,6 +59,7 @@ fn command_name(cli: &CliArgs) -> &'static str {
         Some(Commands::Completions(_)) => "completions",
         Some(Commands::Changes(_)) => "changes",
         Some(Commands::Deps(_)) => "deps",
+        Some(Commands::Graph(_)) => "graph",
         Some(Commands::Impact(_)) => "impact",
         Some(Commands::Overview(_)) => "overview",
         Some(Commands::Search(_)) => "search",
@@ -113,6 +115,9 @@ async fn run(cli: CliArgs) -> Result<()> {
                 output_mode,
             )
             .await
+        }
+        Some(Commands::Graph(args)) => {
+            graph::run(args, &mut Output::new(), cli.verbose || cli.perf, output_mode).await
         }
         Some(Commands::Impact(args)) => {
             impact::run(args, &mut Output::new(), cli.verbose || cli.perf, output_mode).await
