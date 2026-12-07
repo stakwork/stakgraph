@@ -217,3 +217,63 @@ fn graph_human_output_counts_nodes_and_edges() {
     assert!(out.stdout.contains("Function"), "stdout: {}", out.stdout);
     assert!(out.stdout.contains("CALLS"), "stdout: {}", out.stdout);
 }
+
+#[test]
+fn graph_names_an_anonymous_handler_without_its_line() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let cwd = dir.path().to_string_lossy().to_string();
+    let path = dir.path().join("server.ts");
+    let source = r#"import express from "express";
+
+const app = express();
+
+app.get("/users", (req, res) => {
+  res.json([]);
+});
+
+app.post("/users", (req, res) => {
+  res.json({});
+});
+"#;
+
+    std::fs::write(&path, source).unwrap();
+    let before = graph_json(&cwd, &["."]);
+    std::fs::write(&path, format!("// moved\n\n\n{}", source)).unwrap();
+    let after = graph_json(&cwd, &["."]);
+
+    let handlers = |json: &Value| -> Vec<(String, String, u64)> {
+        let mut found: Vec<(String, String, u64)> = nodes(json)
+            .iter()
+            .filter(|n| n["node_type"] == "Function")
+            .map(|n| {
+                (
+                    n["key"].as_str().unwrap().to_string(),
+                    n["name"].as_str().unwrap().to_string(),
+                    n["start"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let (was, now) = (handlers(&before), handlers(&after));
+    assert_eq!(
+        was.iter().map(|h| h.1.as_str()).collect::<Vec<_>>(),
+        ["get_users_handler", "post_users_handler"],
+        "the parser's `_L<line>` is left off"
+    );
+    for (old, new) in was.iter().zip(now.iter()) {
+        assert_eq!(
+            old.0, new.0,
+            "a handler keeps its key when lines are added above it"
+        );
+        assert_eq!(old.2 + 3, new.2);
+    }
+
+    // The route still leads to it.
+    assert!(edges(&after).iter().any(|e| {
+        e["source"] == "Endpoint:server.ts:/users:GET"
+            && e["edge_type"] == "HANDLER"
+            && e["target"] == "Function:server.ts:get_users_handler"
+    }));
+}

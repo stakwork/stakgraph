@@ -147,6 +147,33 @@ pub async fn run(
     Ok(())
 }
 
+/// The parser names a route's anonymous handler after the route and the line
+/// it is on: `get_users_handler_L120`, and `_lambda`, `_block`, `_func`,
+/// `_callback` or `_closure` in other languages. The line is left off here:
+/// with it, every handler in a file would be a new node whenever a line was
+/// added above it. Two handlers of one route in one file are told apart as
+/// any two nodes of one name are, by `#2`.
+fn without_line(name: &str) -> &str {
+    const KINDS: [&str; 6] = [
+        "_handler",
+        "_lambda",
+        "_block",
+        "_func",
+        "_callback",
+        "_closure",
+    ];
+    let Some(at) = name.rfind("_L") else {
+        return name;
+    };
+    let (head, line) = (&name[..at], &name[at + 2..]);
+    let is_line = !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit());
+    if is_line && KINDS.iter().any(|kind| head.ends_with(kind)) {
+        head
+    } else {
+        name
+    }
+}
+
 /// The graph as rows, and how many edges of each type were left out because
 /// an end of theirs is not a node.
 fn graph_data(graph: &ArrayGraph) -> (GraphData, BTreeMap<String, usize>) {
@@ -179,10 +206,10 @@ fn graph_data(graph: &ArrayGraph) -> (GraphData, BTreeMap<String, usize>) {
         let operand = nd.meta.get("operand").cloned();
         // An Import node is a file's import block, and the graph names it by
         // the file's absolute path: it prints with no name, as `parse` does.
-        let name = if matches!(node.node_type, NodeType::Import) {
-            String::new()
-        } else {
-            nd.name.clone()
+        let name = match node.node_type {
+            NodeType::Import => String::new(),
+            NodeType::Function => without_line(&nd.name).to_string(),
+            _ => nd.name.clone(),
         };
 
         let mut key = format!("{}:{}", node_type, file);
