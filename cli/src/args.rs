@@ -79,6 +79,8 @@ pub enum Commands {
     Changes(ChangesArgs),
     /// Show a dependency tree for a named node
     Deps(DepsArgs),
+    /// Print every node and edge of the parsed graph, without the source text
+    Graph(GraphArgs),
     /// Show what is affected if a node changes (reverse dependency tree)
     Impact(ImpactArgs),
     /// Show a de-noised overview of a repository tree
@@ -87,6 +89,25 @@ pub enum Commands {
     Search(SearchArgs),
     /// List all valid node types and edge types
     Types,
+}
+
+#[derive(Debug, Args)]
+pub struct GraphArgs {
+    /// Skip extracting function call relationships
+    #[arg(long = "skip-calls", action = ArgAction::SetTrue)]
+    pub skip_calls: bool,
+
+    /// Include only files matching these glob patterns (VS Code-style, repeatable or comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    pub include: Vec<String>,
+
+    /// Exclude files matching these glob patterns (VS Code-style, repeatable or comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    pub exclude: Vec<String>,
+
+    /// Files or directories to parse
+    #[arg(value_name = "FILE_OR_DIR", num_args = 1..)]
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Args)]

@@ -72,6 +72,18 @@ stakgraph deps batch_process ast/src
 stakgraph impact --name cn cli/
 ```
 
+Export the whole graph, to keep an index of a repository outside stakgraph:
+
+```bash
+stakgraph --json graph . > graph.json
+```
+
+It prints every node and edge without the source text. Each node says where it
+is (`file`, `start`, `end`) and carries a `hash` of its text. A node's `key` is
+its type, file and name, with no line number, so it stays the same when code
+above it moves: compare `hash` to tell what changed between two commits. Files
+over 500 KB are skipped; set `MAX_FILE_SIZE` (bytes) to raise that.
+
 Useful flags:
 
 ```bash

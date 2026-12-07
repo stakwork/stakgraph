@@ -886,9 +886,10 @@ impl Graph for ArrayGraph {
         for key in &to_remove {
             self.node_keys.remove(key);
         }
-        self.edge_keys.retain(|ek| {
-            !to_remove.iter().any(|rm| ek.contains(rm))
-        });
+        // `edges` now holds only the survivors, and `edge_keys` mirrors it one to
+        // one, so rebuild the set. Searching every edge key for every removed
+        // node key was quadratic: minutes on a repo of about 1,000 files.
+        self.edge_keys = self.edges.iter().map(|e| self.create_edge_key(e)).collect();
     }
 
     fn get_data_models_within(&mut self, lang: &Lang) {

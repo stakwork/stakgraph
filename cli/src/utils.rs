@@ -228,6 +228,14 @@ pub async fn build_graph_for_files_with_options(
     files: &[String],
     allow_unverified_calls: bool,
 ) -> Result<ArrayGraph> {
+    build_graph(files, allow_unverified_calls, false).await
+}
+
+pub async fn build_graph(
+    files: &[String],
+    allow_unverified_calls: bool,
+    skip_calls: bool,
+) -> Result<ArrayGraph> {
     if files.is_empty() {
         return Ok(ArrayGraph::default());
     }
@@ -253,7 +261,7 @@ pub async fn build_graph_for_files_with_options(
                 root,
                 lang,
                 allow_unverified_calls,
-                false,
+                skip_calls,
                 false,
             )?);
         } else {
@@ -263,7 +271,7 @@ pub async fn build_graph_for_files_with_options(
                     file_path,
                     file_lang,
                     allow_unverified_calls,
-                    false,
+                    skip_calls,
                     false,
                 )?);
             }
