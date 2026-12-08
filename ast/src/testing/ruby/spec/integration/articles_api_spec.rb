@@ -1,5 +1,4 @@
 # @ast node: IntegrationTest "Articles API"
-# @ast edge: Calls -> Endpoint "/" "routes.rb" [verb=GET]
 # @ast edge: Calls -> Endpoint "/people/articles" "routes.rb" [verb=GET]
 # @ast node: IntegrationTest "POST /people/:id/articles"
 RSpec.describe "Articles API", type: :request do

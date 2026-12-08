@@ -67,31 +67,38 @@ pub fn link_integration_tests<G: Graph>(graph: &mut G) -> Result<()> {
         edges_count
     );
 
+    let routes: Vec<(&NodeData, String)> = endpoints
+        .iter()
+        .filter_map(|ep| normalize_backend_path(&ep.name).map(|p| (ep, p)))
+        .collect();
+
     let mut added_direct = 0;
     let mut added_indirect = 0;
 
     for t in &tests {
-        let body_lc = t.body.to_lowercase();
         let test_verbs = extract_http_verbs_from_test(&t.body);
 
-        for ep in &endpoints {
-            if body_lc.contains(&ep.name.to_lowercase()) {
-                let matches = if !test_verbs.is_empty() {
-                    ep.meta
-                        .get("verb")
-                        .map(|v| test_verbs.iter().any(|tv| tv.eq_ignore_ascii_case(v)))
-                        .unwrap_or(true)
-                } else {
-                    true
-                };
-
-                if matches {
-                    let edge =
-                        Edge::test_calls(NodeType::IntegrationTest, t, NodeType::Endpoint, ep);
-                    graph.add_edge(&edge);
-                    added_direct += 1;
+        // The endpoints this test calls, read from the paths in its source.
+        let mut called: Vec<usize> = Vec::new();
+        for (verb, path) in http_calls_in_test(&t.body) {
+            // A path with no verb beside it takes the verbs the test uses; in a
+            // test that names none, it is any string that starts with a slash.
+            let verbs = match verb {
+                Some(v) => vec![v],
+                None if test_verbs.is_empty() => continue,
+                None => test_verbs.clone(),
+            };
+            for i in endpoints_for_path(&path, &verbs, &routes) {
+                if !called.contains(&i) {
+                    called.push(i);
                 }
             }
+        }
+        for i in called {
+            let edge =
+                Edge::test_calls(NodeType::IntegrationTest, t, NodeType::Endpoint, routes[i].0);
+            graph.add_edge(&edge);
+            added_direct += 1;
         }
 
         let helper_functions = get_called_helpers(&all_functions, &edge_index, t);
@@ -360,6 +367,199 @@ pub fn extract_http_verbs_from_test(body: &str) -> Vec<String> {
     verbs
 }
 
+/// `DELETE /people/:id` in a test's name or a comment.
+static VERB_AND_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(GET|POST|PUT|PATCH|DELETE)\s+(/[^\s"'`,)]*)"#).expect("verb and path regex")
+});
+/// A quoted path or URL: `"/person"`, `'http://localhost:3000/api/items'`,
+/// `` `${base}/api/items` ``.
+static PATH_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"["'`]((?:https?://[^/"'`\s]*|[$#]\{[^}]*\})?/[^"'`\s]*)["'`]"#)
+        .expect("path literal regex")
+});
+/// The verb named just before a path: `.get("/x"`, `post "/x"`,
+/// `NewRequest("GET", "/x"`, `http.MethodPost, "/x"`, `client.GetAsync("/x"`,
+/// `post(app, "/x"`.
+static VERB_BEFORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?:\b|method)(get|post|put|patch|delete)(?:as|from)?(?:json)?(?:async)?(?:\s*\(\s*[\w.]+\s*,)?\W*$"#,
+    )
+    .expect("verb before regex")
+});
+/// A call that is a GET unless its options say otherwise:
+/// `fetch("/x")`, `new Request("/x")`, `app.request("/x")`.
+static OPTIONS_CALL_BEFORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(fetch|request|Request)\s*\(\s*$"#).expect("options call regex")
+});
+static INTERPOLATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[$#]\{[^}]*\}").expect("interpolation regex"));
+
+/// A path as a test writes it, in the form endpoints are matched in: scheme
+/// and host (or a leading `${base}`), query and fragment dropped; `${id}`,
+/// `#{id}`, `:id`, `{id}` and `<id>` all become `:param`.
+pub fn normalize_test_path(raw: &str) -> Option<String> {
+    let path = match raw.find("://") {
+        Some(pos) => match raw[pos + 3..].find('/') {
+            Some(start) => &raw[pos + 3 + start..],
+            None => "/",
+        },
+        None => raw,
+    };
+    // A leading placeholder is the base URL: `${base}/api/items`.
+    let path = match path.strip_prefix("${").or_else(|| path.strip_prefix("#{")) {
+        Some(rest) => &rest[rest.find('}')? + 1..],
+        None => path,
+    };
+    if !path.starts_with('/') {
+        return None;
+    }
+    let mut path = INTERPOLATION.replace_all(path, ":param").to_string();
+    if let Some(cut) = path.find(['?', '#']) {
+        path.truncate(cut);
+    }
+    normalize_backend_path(&path)
+}
+
+fn has_literal_segment(path: &str) -> bool {
+    path.split('/').any(|s| !s.is_empty() && !s.starts_with(':'))
+}
+
+/// A path names a route when it has a literal segment. Placeholders alone
+/// (`/${a}/${b}`) match every route of their length; a bare `/` is the root
+/// only where the code says which verb it calls it with.
+pub(crate) fn names_a_route(path: &str, verb_known: bool) -> bool {
+    has_literal_segment(path) || (path == "/" && verb_known)
+}
+
+/// The HTTP calls a test's source makes, as (verb, normalized path). The verb
+/// is None where the code does not say it next to the path.
+pub fn http_calls_in_test(body: &str) -> Vec<(Option<String>, String)> {
+    let mut calls = Vec::new();
+    for c in VERB_AND_PATH.captures_iter(body) {
+        if let Some(path) = normalize_test_path(&c[2]) {
+            if names_a_route(&path, true) {
+                calls.push((Some(c[1].to_string()), path));
+            }
+        }
+    }
+    for c in PATH_LITERAL.captures_iter(body) {
+        let Some(path) = normalize_test_path(&c[1]) else {
+            continue;
+        };
+        let whole = c.get(0).unwrap();
+        let mut from = whole.start().saturating_sub(40);
+        while !body.is_char_boundary(from) {
+            from -= 1;
+        }
+        let before = &body[from..whole.start()];
+        // The rest of the statement, where a call's options name its verb:
+        // `json("/x", { method: "PUT" })`.
+        let mut to = (whole.end() + 200).min(body.len());
+        while !body.is_char_boundary(to) {
+            to += 1;
+        }
+        let rest = &body[whole.end()..to];
+        let rest = &rest[..rest.find(';').unwrap_or(rest.len())];
+        let verb = if let Some(v) = VERB_BEFORE.captures(before) {
+            Some(v[1].to_uppercase())
+        } else if let Some(v) = crate::lang::queries::http_method_option(rest) {
+            Some(v)
+        } else if OPTIONS_CALL_BEFORE.is_match(before) {
+            Some("GET".to_string())
+        } else {
+            None
+        };
+        // A full URL, or one on a `${base}`, with no verb beside it is data
+        // (a server's address in a config), not a call the test makes.
+        let raw = &c[1];
+        if verb.is_none() && (raw.contains("://") || !raw.starts_with('/')) {
+            continue;
+        }
+        if names_a_route(&path, verb.is_some()) {
+            calls.push((verb, path));
+        }
+    }
+    calls
+}
+
+fn segments(path: &str) -> Vec<&str> {
+    path.split('/').filter(|s| !s.is_empty()).collect()
+}
+
+/// A test's path segment reaches an endpoint's segment when they are the
+/// same, or the endpoint's is a parameter. A parameter in the test's path
+/// (`/users/${id}`) names no particular route, so it does not reach a
+/// literal one (`/users/search`).
+fn segment_matches(f: &str, b: &str) -> bool {
+    f == b || b.starts_with(':')
+}
+
+/// The HTTP verb an endpoint answers, read through the framework's spelling
+/// (`HttpGet`, `MapGet`, `'POST'`). None when it answers any (`HandleFunc`, `use`).
+fn endpoint_http_verb(ep: &NodeData) -> Option<String> {
+    let v = ep.meta.get("verb")?.to_uppercase();
+    let v = v.trim_matches(['\'', '"']);
+    let v = v
+        .strip_prefix("HTTP")
+        .or_else(|| v.strip_prefix("MAP"))
+        .unwrap_or(v);
+    matches!(v, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")
+        .then(|| v.to_string())
+}
+
+/// The routes a test's call to `path` reaches, as indexes into `routes`
+/// ((endpoint, normalized path) pairs). An endpoint with the same path wins;
+/// failing that, the longest endpoint path that ends `path` with at least one
+/// literal segment: a router mounted under a prefix the parser did not
+/// resolve is named without it (`/users` for a test's `/api/users`).
+/// `verbs` empty matches any verb, and so does an endpoint that answers any.
+pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, String)]) -> Vec<usize> {
+    let verb_ok = |ep: &NodeData| match endpoint_http_verb(ep) {
+        Some(v) => verbs.is_empty() || verbs.iter().any(|tv| tv.eq_ignore_ascii_case(&v)),
+        None => true,
+    };
+    let segs = segments(path);
+    let reaches = |ep_segs: &[&str], tail: &[&str]| {
+        tail.iter().zip(ep_segs).all(|(f, b)| segment_matches(f, b))
+    };
+
+    let exact: Vec<usize> = routes
+        .iter()
+        .enumerate()
+        .filter(|(_, (ep, p))| {
+            let ep_segs = segments(p);
+            ep_segs.len() == segs.len() && verb_ok(ep) && reaches(&ep_segs, &segs)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+
+    let mut best = 0;
+    let mut found = Vec::new();
+    for (i, (ep, p)) in routes.iter().enumerate() {
+        let ep_segs = segments(p);
+        if ep_segs.is_empty()
+            || ep_segs.len() >= segs.len()
+            || ep_segs.len() < best
+            || !has_literal_segment(p)
+            || !verb_ok(ep)
+        {
+            continue;
+        }
+        let tail = &segs[segs.len() - ep_segs.len()..];
+        if reaches(&ep_segs, tail) {
+            if ep_segs.len() > best {
+                best = ep_segs.len();
+                found.clear();
+            }
+            found.push(i);
+        }
+    }
+    found
+}
+
 pub fn link_api_nodes<G: Graph>(graph: &mut G) -> Result<()> {
     // Collect requests and endpoints in a single pass
     let mut frontend_requests = Vec::new();
@@ -427,11 +627,19 @@ pub fn normalize_frontend_path(path: &str) -> Option<String> {
     };
 
     let re = Regex::new(r"\$\{[^}]+\}").ok()?;
-    let normalized = re
+    let mut normalized = re
         .replace_all(path_part, ":param")
         .to_string()
         .trim_start_matches('/')
         .to_string();
+    // A query string or fragment is not part of the route:
+    // `/index/packages?q=${q}` is `/index/packages`.
+    if let Some(cut) = normalized.find(['?', '#']) {
+        normalized.truncate(cut);
+    }
+    if normalized.ends_with('/') {
+        normalized.pop();
+    }
 
     // A path the code builds from placeholders alone (`${workflow}/${runId}`,
     // `${base}${path}`) names no route: every placeholder matches any segment,
@@ -560,10 +768,89 @@ mod tests {
         assert_eq!(normalize_frontend_path("http://localhost${path}"), None);
         assert_eq!(normalize_frontend_path("${API}/${a}/${b}"), None);
         assert_eq!(normalize_frontend_path("/"), Some("/".to_string()));
+        // A query string or fragment is not part of the route.
+        assert_eq!(
+            normalize_frontend_path("${indexUrl}/index/packages?q=${q}"),
+            Some("/index/packages".to_string())
+        );
+        assert_eq!(
+            normalize_frontend_path("/api/bounties?${params.toString()}"),
+            Some("/api/bounties".to_string())
+        );
+        assert_eq!(normalize_frontend_path("${base}?q=${q}"), None);
         assert_eq!(
             normalize_frontend_path("${API}/users/${id}"),
             Some("/users/:param".to_string())
         );
+    }
+
+    #[test]
+    fn test_http_calls_in_test() {
+        let calls = |body: &str| http_calls_in_test(body);
+        let one = |verb: Option<&str>, path: &str| vec![(verb.map(String::from), path.to_string())];
+
+        assert_eq!(calls(r#"request(app).get("/api/users/1")"#), one(Some("GET"), "/api/users/1"));
+        assert_eq!(calls(r#"post "/people/#{person.id}/articles", params: p"#), one(Some("POST"), "/people/:param/articles"));
+        assert_eq!(calls(r#"http.NewRequest("DELETE", "/health", nil)"#), one(Some("DELETE"), "/health"));
+        assert_eq!(
+            calls(r#"fetch("http://localhost:3000/api/orders?id=1", { method: "PUT" })"#),
+            one(Some("PUT"), "/api/orders")
+        );
+        // A leading placeholder is the base URL.
+        assert_eq!(calls(r#"await fetch(`${base}/api/items`)"#), one(Some("GET"), "/api/items"));
+        assert_eq!(calls(r##"get "#{base_url}/#{person.id}""##), Vec::new());
+        assert_eq!(calls(r#"fetch("http://localhost/api/items")"#), one(Some("GET"), "/api/items"));
+        assert_eq!(calls(r#"describe "DELETE /people/:id" do"#), one(Some("DELETE"), "/people/:param"));
+        assert_eq!(calls(r#"let(:endpoint) { "/api/v1/profile" }"#), one(None, "/api/v1/profile"));
+        // A slash alone, or placeholders alone, name no route.
+        assert_eq!(calls(r#"path.split("/")"#), Vec::new());
+        assert_eq!(calls(r#"get "/#{kind}/#{id}""#), Vec::new());
+        // `budget(` is not a GET.
+        assert_eq!(calls(r#"budget("/plans")"#), one(None, "/plans"));
+        assert_eq!(calls(r#"client.GetAsync("/api/products/search?q=x")"#), one(Some("GET"), "/api/products/search"));
+        assert_eq!(calls(r#"client.PostAsJsonAsync("/api/auth/login", body)"#), one(Some("POST"), "/api/auth/login"));
+        assert_eq!(calls(r#"app.request("/public-view", { method: "PUT" })"#), one(Some("PUT"), "/public-view"));
+        assert_eq!(calls(r#"app.request("/public-view")"#), one(Some("GET"), "/public-view"));
+        assert_eq!(calls(r#"await post(strut, `/workflows/${w}/run`, body)"#), one(Some("POST"), "/workflows/:param/run"));
+        // An address in data is not a call.
+        assert_eq!(calls(r#"{ name: "hive", url: "https://hive.test/mcp" }"#), Vec::new());
+        assert_eq!(calls(r#"json({ urls: [`${indexUrl}/index/catalog`] })"#), Vec::new());
+        assert_eq!(calls(r#"json("/tasks/x", { method: "PATCH" }); get("/y")"#)[0], (Some("PATCH".to_string()), "/tasks/x".to_string()));
+    }
+
+    #[test]
+    fn test_endpoints_for_path() {
+        let ep = |name: &str, verb: &str| {
+            let mut nd = NodeData::name_file(name, "routes.ts");
+            nd.meta.insert("verb".to_string(), verb.to_string());
+            nd
+        };
+        let eps = vec![
+            ep("/users", "GET"),
+            ep("/users/:id", "GET"),
+            ep("/users/search", "GET"),
+            ep("/admin/users", "GET"),
+            ep("/health", "HandleFunc"),
+            ep("search", "HttpGet"),
+        ];
+        let routes: Vec<(&NodeData, String)> = eps
+            .iter()
+            .map(|e| (e, normalize_backend_path(&e.name).unwrap()))
+            .collect();
+        let get = vec!["GET".to_string()];
+        let names = |found: Vec<usize>| -> Vec<&str> {
+            found.into_iter().map(|i| eps[i].name.as_str()).collect()
+        };
+
+        assert_eq!(names(endpoints_for_path("/users/7", &get, &routes)), vec!["/users/:id"]);
+        // A router mounted under a prefix: the longest endpoint that ends the path.
+        assert_eq!(names(endpoints_for_path("/api/admin/users", &get, &routes)), vec!["/admin/users"]);
+        // A parameter in the test's path is no particular route.
+        assert_eq!(names(endpoints_for_path("/users/:param", &get, &routes)), vec!["/users/:id"]);
+        // The verb has to agree: HttpGet is GET, HandleFunc answers any.
+        assert!(endpoints_for_path("/users", &["POST".to_string()], &routes).is_empty());
+        assert_eq!(names(endpoints_for_path("/health", &["POST".to_string()], &routes)), vec!["/health"]);
+        assert_eq!(names(endpoints_for_path("/api/products/search", &get, &routes)), vec!["search"]);
     }
 
     #[test]

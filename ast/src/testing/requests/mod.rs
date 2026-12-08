@@ -1,6 +1,8 @@
 //! Request nodes are HTTP requests, and their links to endpoints are real:
 //! a route definition is not also a request, a `.get(` is a request only on
-//! an HTTP client, and a path made of placeholders alone links nowhere.
+//! an HTTP client, a path made of placeholders alone links nowhere, a
+//! request's verb is the one its code names, and a test reaches the
+//! endpoints whose paths it calls.
 
 use crate::lang::graphs::{ArrayGraph, EdgeType, NodeType};
 use crate::lang::{Graph, Lang, NodeData};
@@ -66,7 +68,13 @@ async fn route_definitions_are_not_requests() -> Result<()> {
     let endpoints = in_file(graph.find_nodes_by_type(NodeType::Endpoint), "server.ts");
     assert_eq!(
         endpoints,
-        pairs(&[("/widgets", "GET"), ("/widgets/:id", "GET"), ("/widgets", "POST")]),
+        pairs(&[
+            ("/widgets", "GET"),
+            ("/widgets/:id", "GET"),
+            ("/widgets", "POST"),
+            ("/widgets/:id", "PUT"),
+            ("/widgets/:id", "DELETE"),
+        ]),
     );
 
     let requests = in_file(graph.find_nodes_by_type(NodeType::Request), "server.ts");
@@ -112,6 +120,88 @@ async fn placeholder_paths_link_to_no_endpoint() -> Result<()> {
             "GET".to_string(),
             "src/testing/requests/src/server.ts".to_string()
         )]
+    );
+    Ok(())
+}
+
+fn route(name: &str, verb: &str) -> (String, String, String) {
+    (
+        name.to_string(),
+        verb.to_string(),
+        "src/testing/requests/src/server.ts".to_string(),
+    )
+}
+
+#[tokio::test]
+async fn request_verbs_come_from_their_options() -> Result<()> {
+    let graph = graph().await?;
+
+    let requests = in_file(graph.find_nodes_by_type(NodeType::Request), "verbs.ts");
+    assert_eq!(
+        requests,
+        pairs(&[
+            ("/widgets", "POST"),               // new Request(url, { method: "POST" })
+            ("/widgets/${id}", "PUT"),          // fetch(url, { method: "PUT" })
+            ("/widgets/${id}", "DELETE"),       // axios({ url, method: "delete" })
+            ("/widgets?page=${page}", "GET"),   // fetch(url)
+            ("/widgets", "GET"),                // axios.get(url, config)
+        ]),
+    );
+    assert_eq!(endpoints_called(&graph, "/widgets", "verbs.ts").len(), 2);
+    assert!(endpoints_called(&graph, "/widgets", "verbs.ts").contains(&route("/widgets", "POST")));
+    assert_eq!(
+        endpoints_called(&graph, "/widgets/${id}", "verbs.ts"),
+        vec![route("/widgets/:id", "DELETE"), route("/widgets/:id", "PUT")],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn query_strings_do_not_stop_a_link() -> Result<()> {
+    let graph = graph().await?;
+    assert_eq!(
+        endpoints_called(&graph, "/widgets?page=${page}", "verbs.ts"),
+        vec![route("/widgets", "GET")],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn client_calls_are_not_endpoints() -> Result<()> {
+    let graph = graph().await?;
+    for file in ["client.ts", "verbs.ts"] {
+        let endpoints = in_file(graph.find_nodes_by_type(NodeType::Endpoint), file);
+        assert!(
+            endpoints.is_empty(),
+            "axios.post(\"/x\", data) or axios.get(\"/x\", config) read as a route in {file}: {endpoints:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tests_reach_endpoints_by_the_paths_they_call() -> Result<()> {
+    let graph = graph().await?;
+
+    let mut reached: Vec<(String, String, String)> = graph
+        .edges
+        .iter()
+        .filter(|e| {
+            e.edge == EdgeType::Calls
+                && e.source.node_type == NodeType::IntegrationTest
+                && e.target.node_type == NodeType::Endpoint
+        })
+        .map(|e| {
+            let t = &e.target.node_data;
+            (t.name.clone(), t.verb.clone().unwrap_or_default(), t.file.clone())
+        })
+        .collect();
+    reached.sort();
+    reached.dedup();
+    assert_eq!(
+        reached,
+        vec![route("/widgets/:id", "GET")],
+        "the test's source holds \"/widgets\", which is not a call to GET or POST /widgets"
     );
     Ok(())
 }

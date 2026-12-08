@@ -108,7 +108,8 @@ async fn test_btreemap_test_to_function_edges() -> Result<()> {
     let graph = repo.build_graph_inner::<BTreeMapGraph>().await?;
 
     let calls_edges = graph.count_edges_of_type(EdgeType::Calls);
-    assert_eq!(calls_edges, 20);
+    // `client.get("/person/1")` reaches GET /person/{id} in each framework.
+    assert_eq!(calls_edges, 24);
 
     let contains_edges = graph.count_edges_of_type(EdgeType::Contains);
     assert_eq!(contains_edges, 202);
@@ -128,7 +129,8 @@ async fn test_btreemap_test_to_function_edges() -> Result<()> {
         NodeType::Endpoint,
         EdgeType::Calls,
     );
-    assert_eq!(integration_test_to_endpoint_edges.len(), 2);
+    // Each test reaches its route in all three frameworks (FastAPI, Django, Flask).
+    assert_eq!(integration_test_to_endpoint_edges.len(), 6);
 
     Ok(())
 }

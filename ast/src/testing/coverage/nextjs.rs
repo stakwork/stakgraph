@@ -91,7 +91,10 @@ async fn test_btreemap_graph_structure() -> Result<()> {
         .map(|(_, target)| format!("{}|{}|{}", target.name, target.file, target.start))
         .collect();
 
-    assert_eq!(unique_tested_endpoints.len(), 11);
+    // Tests reach endpoints by the paths and verbs they call: `client.put("/api/users/1")`
+    // reaches PUT /api/users/[id]; a test that only GETs /api/items does not reach its POST, and
+    // a path handed to a hook with no verb beside it (`useMutation("/api/users")`) reaches nothing.
+    assert_eq!(unique_tested_endpoints.len(), 13);
 
     Ok(())
 }

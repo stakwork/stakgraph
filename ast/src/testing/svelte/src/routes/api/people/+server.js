@@ -2,6 +2,8 @@
 // @ast node: DataModel "Person"
 // @ast node: DataModel "return new Response(JSON.stringify(peopleDB));"
 // @ast node: DataModel "request"
+// @ast node: Function "GET"
+// @ast node: Function "POST"
 import { Person } from "$lib/Person";
 
 let peopleDB = [];

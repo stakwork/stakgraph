@@ -884,52 +884,35 @@ impl Lang {
                                             if req_node.name.is_empty() {
                                                 continue;
                                             }
-                                            let mut path = req_node.name.clone();
-                                            if let Some(pos) = path.find("://") {
-                                                if let Some(start) = path[pos + 3..].find('/') {
-                                                    path = path[pos + 3 + start..].to_string();
-                                                }
+                                            // Matched by path segments, as the test
+                                            // linker does: a substring of a path
+                                            // (`/` in every one) is not a call to it.
+                                            let Some(path) =
+                                                linker::normalize_test_path(&req_node.name)
+                                            else {
+                                                continue;
+                                            };
+                                            if !linker::names_a_route(&path, true) {
+                                                continue;
                                             }
-                                            if let Some(q) = path.find('?') {
-                                                path = path[..q].to_string();
-                                            }
-                                            if let Some(h) = path.find('#') {
-                                                path = path[..h].to_string();
-                                            }
-                                            if path.len() > 1 && path.ends_with('/') {
-                                                path.pop();
-                                            }
-
                                             let verb = req_node
                                                 .meta
                                                 .get("verb")
                                                 .cloned()
                                                 .unwrap_or_else(|| "GET".to_string());
-
-                                            let mut endpoints = graph.find_resource_nodes(
-                                                NodeType::Endpoint,
-                                                &verb,
-                                                &path,
-                                            );
-                                            if endpoints.is_empty() {
-                                                endpoints = graph
-                                                    .find_nodes_by_name(NodeType::Endpoint, &path);
-                                                if !endpoints.is_empty() {
-                                                    endpoints.retain(|e| {
-                                                        e.meta.get("verb") == Some(&verb)
-                                                    });
-                                                }
-                                                if endpoints.is_empty() {
-                                                    let mut eps = graph.find_nodes_by_name(
-                                                        NodeType::Endpoint,
-                                                        &req_node.name,
-                                                    );
-                                                    eps.retain(|e| {
-                                                        e.meta.get("verb") == Some(&verb)
-                                                    });
-                                                    endpoints = eps;
-                                                }
-                                            }
+                                            let all = graph.find_nodes_by_type(NodeType::Endpoint);
+                                            let routes: Vec<(&NodeData, String)> = all
+                                                .iter()
+                                                .filter_map(|ep| {
+                                                    linker::normalize_backend_path(&ep.name)
+                                                        .map(|p| (ep, p))
+                                                })
+                                                .collect();
+                                            let endpoints: Vec<NodeData> =
+                                                linker::endpoints_for_path(&path, &[verb], &routes)
+                                                    .into_iter()
+                                                    .map(|i| routes[i].0.clone())
+                                                    .collect();
                                             for ep in endpoints {
                                                 let source =
                                                     NodeKeys::new(&caller_name, file, caller_start);

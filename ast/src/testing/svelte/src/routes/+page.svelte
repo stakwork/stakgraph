@@ -3,10 +3,12 @@
 // @ast node: DataModel "<script>"
 // @ast node: DataModel "<main>"
 // @ast node: DataModel "<style>"
-// @ast node: Function "unction fet"
-// @ast edge: Calls -> Request "const response = await fetch('/api/" "+page.svelte"
-// @ast node: Function "unction a"
-// @ast edge: Calls -> Request "fetch('/ap" "+page.svelte"
+// @ast node: Function "fetchPeople"
+// @ast edge: Calls -> Request "/api/people" "+page.svelte" [verb=GET]
+// @ast node: Function "addPerson"
+// @ast edge: Calls -> Request "/api/people" "+page.svelte" [verb=POST]
+// @ast node: Request "/api/people" [verb=GET]
+// @ast node: Request "/api/people" [verb=POST]
   import { onMount } from 'svelte';
 
 

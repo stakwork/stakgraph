@@ -34,8 +34,10 @@ fn parse_stats_angular_dir() {
 
     assert_eq!(out.exit_code, 0, "stderr: {}", out.stderr);
     assert!(out.stdout.contains("Endpoint             1"), "stdout: {}", out.stdout);
-    assert!(out.stdout.contains("Function             14"), "stdout: {}", out.stdout);
-    assert!(out.stdout.contains("Class                6"), "stdout: {}", out.stdout);
+    assert!(out.stdout.contains("Function             18"), "stdout: {}", out.stdout);
+    assert!(out.stdout.contains("Class                7"), "stdout: {}", out.stdout);
+    // The HttpClient calls in PeopleApiService, and no other call.
+    assert!(out.stdout.contains("Request              3"), "stdout: {}", out.stdout);
     assert!(out.stdout.contains("UnitTest             4"), "stdout: {}", out.stdout);
 }
 

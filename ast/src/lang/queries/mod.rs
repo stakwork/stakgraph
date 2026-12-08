@@ -397,6 +397,20 @@ pub trait Stack {
     }
 }
 
+static METHOD_OPTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"(?i)\bmethod\s*:\s*["'`](get|post|put|patch|delete|head|options)["'`]"#)
+        .expect("method option regex")
+});
+
+/// The HTTP verb a call's options name, as in `fetch(url, { method: "POST" })`,
+/// `new Request(url, { method: "PUT" })` or `axios({ url, method: "delete" })`.
+/// None when the options name none, or name it with a variable.
+pub fn http_method_option(call: &str) -> Option<String> {
+    METHOD_OPTION
+        .captures(call)
+        .map(|c| c[1].to_uppercase())
+}
+
 pub fn treesitter_from_lsp_language(ll: LspLanguage) -> tree_sitter::Language {
     match ll {
         LspLanguage::Bash => tree_sitter_bash::LANGUAGE.into(),

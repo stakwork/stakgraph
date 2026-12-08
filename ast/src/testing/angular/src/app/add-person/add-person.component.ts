@@ -6,8 +6,6 @@ import { FormsModule } from '@angular/forms';
 // @ast node: Class "AddPersonComponent"
 // @ast node: Function "constructor"
 // @ast node: Function "addPerson"
-// @ast edge: Calls -> Request "this.peopleService.addPerson" "add-person.component.ts"
-// @ast edge: Calls -> Request "this.router.navigate" "add-person.component.ts"
 // @ast node: Import "import-imports-srctestingangularsrcappaddpersonaddpersoncomponentts-0"
 // @ast node: Page "AddPersonComponent"
 // @ast node: Var "name"

@@ -12,7 +12,9 @@ fn smoke_test_person_svelte_exact_counts() {
     assert_eq!(count_prefix(&out.stdout, "Import:"), 1);
     assert_eq!(count_prefix(&out.stdout, "Class:"), 1);
     assert_eq!(count_prefix(&out.stdout, "Datamodel:"), 3);
-    assert_eq!(count_prefix(&out.stdout, "Function:"), 4);
+    // Its four `test_*` functions are tests, now that their names are read whole.
+    assert_eq!(count_prefix(&out.stdout, "Function:"), 0);
+    assert_eq!(count_prefix(&out.stdout, "UnitTest:"), 4);
 }
 
 #[test]
@@ -35,7 +37,9 @@ fn parse_stats_svelte_dir() {
 
     assert_eq!(out.exit_code, 0, "stderr: {}", out.stderr);
     assert!(out.stdout.contains("Endpoint             2"), "stdout: {}", out.stdout);
-    assert!(out.stdout.contains("Function             13"), "stdout: {}", out.stdout);
+    assert!(out.stdout.contains("Function             6"), "stdout: {}", out.stdout);
+    // The two fetch calls in +page.svelte.
+    assert!(out.stdout.contains("Request              2"), "stdout: {}", out.stdout);
     assert!(out.stdout.contains("Class                4"), "stdout: {}", out.stdout);
 }
 

@@ -616,7 +616,7 @@ impl Stack for TypeScriptReact {
             )
             (call_expression
                 function: (member_expression
-                    object: (identifier) @{ENDPOINT_OBJECT}
+                    object: (identifier) @{ENDPOINT_OBJECT} (#not-match? @{ENDPOINT_OBJECT} "^(axios|ky|got|superagent|needle|https?|[$]http)$")
                     property: (property_identifier) @{ENDPOINT_VERB} (#match? @{ENDPOINT_VERB} "^get$|^post$|^put$|^delete$|^use$|^patch$")
                 )
                 arguments: (arguments
@@ -630,7 +630,7 @@ impl Stack for TypeScriptReact {
             format!(
                 r#"(call_expression
                     function: (member_expression
-                        object: (identifier) @{ENDPOINT_OBJECT}
+                        object: (identifier) @{ENDPOINT_OBJECT} (#not-match? @{ENDPOINT_OBJECT} "^(axios|ky|got|superagent|needle|https?|[$]http)$")
                         property: (property_identifier) @{ENDPOINT_VERB} (#match? @{ENDPOINT_VERB} "^get$|^post$|^put$|^delete$|^use$")
                     )
                     arguments: (arguments
@@ -644,7 +644,7 @@ impl Stack for TypeScriptReact {
             format!(
                 r#"(call_expression
                     function: (member_expression
-                        object: (identifier) @{ENDPOINT_OBJECT}
+                        object: (identifier) @{ENDPOINT_OBJECT} (#not-match? @{ENDPOINT_OBJECT} "^(axios|ky|got|superagent|needle|https?|[$]http)$")
                         property: (property_identifier) @{ENDPOINT_VERB} (#match? @{ENDPOINT_VERB} "^get$|^post$|^put$|^delete$|^use$")
                     )
                     arguments: (arguments
@@ -658,7 +658,7 @@ impl Stack for TypeScriptReact {
             format!(
                 r#"(call_expression
                     function: (member_expression
-                        object: (identifier) @{ENDPOINT_OBJECT}
+                        object: (identifier) @{ENDPOINT_OBJECT} (#not-match? @{ENDPOINT_OBJECT} "^(axios|ky|got|superagent|needle|https?|[$]http)$")
                         property: (property_identifier) @{ENDPOINT_VERB} (#match? @{ENDPOINT_VERB} "^get$")
                     )
                     arguments: (arguments
@@ -743,6 +743,19 @@ impl Stack for TypeScriptReact {
                     arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT})
                 ) @{ROUTE}
 
+                ;; Matches: this.http.get<Person[]>('/api/people'), this.apiClient.post(...):
+                ;; an injected HTTP client, as Angular services hold HttpClient.
+                (call_expression
+                    function: (member_expression
+                        object: (member_expression
+                            object: (this)
+                            property: (property_identifier) @receiver (#match? @receiver "^_?(http|httpClient|api|apiClient)$")
+                        )
+                        property: (property_identifier) @{REQUEST_CALL} (#match? @{REQUEST_CALL} "^(get|post|put|delete|patch)$")
+                    )
+                    arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT})
+                ) @{ROUTE}
+
                 ;; Matches: client.get('/api/...'), restClient.post('https://...'):
                 ;; a cache or database client is named this way too, so the path
                 ;; has to read as one.
@@ -756,7 +769,7 @@ impl Stack for TypeScriptReact {
 
                 ;; Matches: axios({{ url: '/api/...' }})
                 (call_expression
-                    function: (identifier) @{REQUEST_LIB} (#match? @{REQUEST_LIB} "^(axios|ky|superagent)$")
+                    function: (identifier) @{REQUEST_LIB} @{REQUEST_CALL} (#match? @{REQUEST_LIB} "^(axios|ky|superagent)$")
                     arguments: (arguments
                         (object
                             (pair
@@ -769,7 +782,7 @@ impl Stack for TypeScriptReact {
 
                  ;; Matches: new Request('/api/...', {{ method: 'POST', ... }})
                 (new_expression
-                    constructor: (identifier) @constructor (#eq? @constructor "Request")
+                    constructor: (identifier) @{REQUEST_CALL} (#eq? @{REQUEST_CALL} "Request")
                     arguments: (arguments
                         [ (string) (template_string) ] @{ENDPOINT}
                         (object)?
@@ -778,7 +791,7 @@ impl Stack for TypeScriptReact {
 
                  ;; Matches: new NextRequest('/api/...')
                 (new_expression
-                    constructor: (identifier) @constructor (#eq? @constructor "NextRequest")
+                    constructor: (identifier) @{REQUEST_CALL} (#eq? @{REQUEST_CALL} "NextRequest")
                     arguments: (arguments [ (string) (template_string) ] @{ENDPOINT})
                 ) @{ROUTE}
             "#
@@ -892,21 +905,12 @@ impl Stack for TypeScriptReact {
                     "use" => {
                         return Some("USE".to_string());
                     }
-                    "fetch" => {
-                        if inst.body.contains("GET") {
-                            inst.add_verb("GET")
-                        }
-                        if inst.body.contains("POST") {
-                            inst.add_verb("POST")
-                        }
-                        if inst.body.contains("PUT") {
-                            inst.add_verb("PUT")
-                        }
-                        if inst.body.contains("DELETE") {
-                            inst.add_verb("DELETE")
-                        }
-                        if let Some(v) = inst.meta.get("verb") {
-                            return Some(v.clone());
+                    // The verb is in the options: fetch(url, { method: "POST" }),
+                    // new Request(url, { method: "PUT" }), axios({ url, method }).
+                    "fetch" | "Request" | "NextRequest" | "axios" | "ky" | "superagent" => {
+                        if let Some(v) = super::http_method_option(&inst.body) {
+                            inst.add_verb(&v);
+                            return Some(v);
                         }
                     }
                     _ => (),

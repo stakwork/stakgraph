@@ -1,5 +1,4 @@
 # @ast node: IntegrationTest "People API"
-# @ast edge: Calls -> Endpoint "/" "routes.rb" [verb=GET]
 # @ast edge: Calls -> Endpoint "/people/articles" "routes.rb" [verb=GET]
 # @ast edge: Calls -> Endpoint "/people/:id" "routes.rb" [verb=DELETE]
 # @ast edge: Calls -> Endpoint "/people/:id/articles" "routes.rb" [verb=POST]
