@@ -397,6 +397,91 @@ pub trait Stack {
     }
 }
 
+static METHOD_PAIR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"(?s)^\s*["']?method["']?\s*:(.*)$"#).expect("method pair regex")
+});
+static VERB_LITERAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"(?i)["'`](get|post|put|patch|delete|head|options)["'`]"#)
+        .expect("verb literal regex")
+});
+
+/// The HTTP verbs a call's options name, read from the text inside the call's
+/// parentheses (from any argument on): `fetch(url, { method: "POST" })`,
+/// `new Request(url, { method: "PUT" })`, `axios({ url, method: "delete" })`.
+/// Only a `method` at the top level of an options object counts, not one in
+/// a body's JSON; an expression names each verb literal it holds
+/// (`method: isNew ? "POST" : "PUT"`). Reading stops where the call's
+/// parentheses close, or at a `;`. Empty when the options name no verb, or
+/// name it with a variable.
+pub fn http_methods_in_args(args: &str) -> Vec<String> {
+    let mut verbs: Vec<String> = Vec::new();
+    let mut read_pair = |pair: &str| {
+        if let Some(value) = METHOD_PAIR.captures(pair) {
+            for v in VERB_LITERAL.captures_iter(&value[1]) {
+                let v = v[1].to_uppercase();
+                if !verbs.contains(&v) {
+                    verbs.push(v);
+                }
+            }
+        }
+    };
+    // Open brackets inside the call's arguments; a pair of an options object
+    // starts where `stack` is just that object's `{`.
+    let mut stack: Vec<char> = Vec::new();
+    let mut pair_start: Option<usize> = None;
+    let mut chars = args.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' | '\'' | '`' => {
+                let mut escaped = false;
+                for (_, d) in chars.by_ref() {
+                    if escaped {
+                        escaped = false;
+                    } else if d == '\\' {
+                        escaped = true;
+                    } else if d == c {
+                        break;
+                    }
+                }
+            }
+            '(' | '[' | '{' => {
+                stack.push(c);
+                if c == '{' && stack.len() == 1 {
+                    pair_start = Some(i + 1);
+                }
+            }
+            ')' | ']' | '}' => {
+                if stack.is_empty() {
+                    break;
+                }
+                if c == '}' && stack.len() == 1 {
+                    if let Some(s) = pair_start.take() {
+                        read_pair(&args[s..i]);
+                    }
+                }
+                stack.pop();
+            }
+            ',' if stack.len() == 1 && stack[0] == '{' => {
+                if let Some(s) = pair_start {
+                    read_pair(&args[s..i]);
+                }
+                pair_start = Some(i + 1);
+            }
+            ';' if stack.is_empty() => break,
+            _ => {}
+        }
+    }
+    verbs
+}
+
+/// `http_methods_in_args` for a whole call, `fetch("/x", { ... })`.
+pub fn http_methods_in_call(call: &str) -> Vec<String> {
+    match call.find('(') {
+        Some(open) => http_methods_in_args(&call[open + 1..]),
+        None => Vec::new(),
+    }
+}
+
 pub fn treesitter_from_lsp_language(ll: LspLanguage) -> tree_sitter::Language {
     match ll {
         LspLanguage::Bash => tree_sitter_bash::LANGUAGE.into(),

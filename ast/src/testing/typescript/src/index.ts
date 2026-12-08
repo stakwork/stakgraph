@@ -55,5 +55,6 @@ initDatabases();
 // @ast node: Function "get_handler_L30"
 // @ast edge: Handler <- Endpoint "/" "index.ts"
 // @ast node: Endpoint "/"
-// @ast node: Request "/"
+// A route definition, not a request: `apiRouter.get("/", (req, res) => ...)`.
+// @ast absent: Request "/" "src/index.ts"
 // @ast node: Var "port"

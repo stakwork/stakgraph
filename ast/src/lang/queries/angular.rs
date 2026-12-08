@@ -223,12 +223,29 @@ impl Stack for Angular {
     fn request_finder(&self) -> Option<String> {
         Some(format!(
             r#"
+            ;; An HttpClient call: this.http.get<Person[]>('/api/people'),
+            ;; this.http.post(`${{this.base}}/person`, person). Other calls are
+            ;; not requests.
             (call_expression
-                (_) @{ENDPOINT}
-                (_) @{ARGUMENTS}
-            )@{REQUEST_CALL}
+                function: (member_expression
+                    object: [
+                        (identifier) @{REQUEST_LIB}
+                        (member_expression
+                            object: (this)
+                            property: (property_identifier) @{REQUEST_LIB}
+                        )
+                    ] (#match? @{REQUEST_LIB} "^_?(http|httpClient)$")
+                    property: (property_identifier) @{REQUEST_CALL} (#match? @{REQUEST_CALL} "^(get|post|put|delete|patch)$")
+                )
+                arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT})
+            ) @{ROUTE}
             "#
         ))
+    }
+    fn add_endpoint_verb(&self, nd: &mut NodeData, call: &Option<String>) -> Option<String> {
+        let verb = call.as_deref()?.to_uppercase();
+        nd.add_verb(&verb);
+        Some(verb)
     }
     fn data_model_query(&self) -> Option<String> {
         Some(format!(

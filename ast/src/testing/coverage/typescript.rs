@@ -112,8 +112,10 @@ async fn test_btreemap_test_to_function_edges() -> Result<()> {
 
     let graph = repo.build_graph_inner::<BTreeMapGraph>().await?;
 
+    // Route definitions (`app.get("/person/:id", getPerson)`) are not also
+    // requests, so their functions have no CALLS edge to one.
     let calls_edges = graph.count_edges_of_type(EdgeType::Calls);
-    assert_eq!(calls_edges, 18);
+    assert_eq!(calls_edges, 15);
 
     let contains_edges = graph.count_edges_of_type(EdgeType::Contains);
     assert_eq!(contains_edges, 231);
@@ -133,8 +135,11 @@ async fn test_typescript_graph_upload() -> Result<()> {
     let graph_ops = setup_typescript_graph().await?;
     let (nodes, edges) = graph_ops.get_graph_size().await?;
 
-    assert_eq!(nodes, 231);
-    assert_eq!(edges, 320, "Expected 320 edges, got {}", edges);
+    // Three route definitions are not also requests.
+    assert_eq!(nodes, 228);
+    // Less: their three CALLS edges, and the four links from them to their own
+    // routes (`GET /` twice).
+    assert_eq!(edges, 313, "Expected 313 edges, got {}", edges);
 
     Ok(())
 }

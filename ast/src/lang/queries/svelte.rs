@@ -16,22 +16,30 @@ impl Svelte {
         Svelte(tree_sitter_svelte_ng::LANGUAGE.into())
     }
 
-    fn extract_script_content(code: &str) -> Option<(String, usize)> {
-        let start_tag = "<script";
-        let end_tag = "</script>";
-
-        let start_idx = code.find(start_tag)?;
+    /// The file with everything outside its `<script>` blanked: byte offsets
+    /// and lines stay those of the file, so a name or a request read from the
+    /// script's tree is cut from the right place. None without a script.
+    fn script_in_place(code: &str) -> Option<String> {
+        let start_idx = code.find("<script")?;
         let tag_end = code[start_idx..].find('>')? + start_idx + 1;
-        let end_idx = code.find(end_tag)?;
+        let end_idx = code.find("</script>")?;
 
         if end_idx <= tag_end {
             return None;
         }
 
-        let script_content = code[tag_end..end_idx].to_string();
-        let line_offset = code[..tag_end].matches('\n').count();
-
-        Some((script_content, line_offset))
+        let blanked: Vec<u8> = code
+            .bytes()
+            .enumerate()
+            .map(|(i, b)| {
+                if (tag_end..end_idx).contains(&i) || b == b'\n' {
+                    b
+                } else {
+                    b' '
+                }
+            })
+            .collect();
+        String::from_utf8(blanked).ok()
     }
 }
 
@@ -41,10 +49,13 @@ impl Stack for Svelte {
     }
     fn q(&self, q: &str, nt: &NodeType) -> Query {
         let grammar = match nt {
+            // Requests are found in functions and tests, which are parsed
+            // as their script.
             NodeType::Function
             | NodeType::UnitTest
             | NodeType::IntegrationTest
-            | NodeType::E2eTest => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            | NodeType::E2eTest
+            | NodeType::Request => tree_sitter_typescript::LANGUAGE_TSX.into(),
             _ => self.0.clone(),
         };
 
@@ -62,11 +73,21 @@ impl Stack for Svelte {
             | NodeType::UnitTest
             | NodeType::IntegrationTest
             | NodeType::E2eTest => {
-                if let Some((script, _offset)) = Self::extract_script_content(code) {
-                    (script, tree_sitter_typescript::LANGUAGE_TSX.into())
-                } else {
-                    (code.to_string(), self.0.clone())
-                }
+                // A component's script, in place; a .js or .ts file whole. A
+                // component with no script has none to read: its markup is
+                // not code, however much of it reads like code. (The queries
+                // for these are TSX ones, so the Svelte grammar's tree would
+                // not do: run on it, they cut names from the wrong bytes.)
+                let script = Self::script_in_place(code).unwrap_or_else(|| {
+                    if code.trim_start().starts_with('<') {
+                        let blank: Vec<u8> =
+                            code.bytes().map(|b| if b == b'\n' { b } else { b' ' }).collect();
+                        String::from_utf8(blank).unwrap_or_default()
+                    } else {
+                        code.to_string()
+                    }
+                });
+                (script, tree_sitter_typescript::LANGUAGE_TSX.into())
             }
             _ => (code.to_string(), self.0.clone()),
         };
@@ -151,12 +172,23 @@ impl Stack for Svelte {
     fn request_finder(&self) -> Option<String> {
         Some(format!(
             r#"
-            (_
-                (_) @{ENDPOINT}
-                (#match? @{ENDPOINT} "fetch|get|post|put|delete")
-            ) @{REQUEST_CALL}
+            ;; fetch('/api/people'), fetch(`${{base}}/people`, {{ method: 'POST' }})
+            (call_expression
+                function: (identifier) @{REQUEST_CALL} (#eq? @{REQUEST_CALL} "fetch")
+                arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT})
+            ) @{ROUTE}
             "#
         ))
+    }
+
+    fn add_endpoint_verb(&self, nd: &mut NodeData, call: &Option<String>) -> Option<String> {
+        if call.as_deref() != Some("fetch") {
+            return None;
+        }
+        let verbs = super::http_methods_in_call(&nd.body);
+        let verb = if verbs.is_empty() { "GET".to_string() } else { verbs.join(",") };
+        nd.add_verb(&verb);
+        Some(verb)
     }
 
     fn data_model_query(&self) -> Option<String> {
@@ -266,5 +298,46 @@ impl Stack for Svelte {
 
         // Unit tests (default)
         NodeType::UnitTest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use streaming_iterator::StreamingIterator;
+    use tree_sitter::QueryCursor;
+
+    fn functions(code: &str) -> Vec<String> {
+        let svelte = Svelte::new();
+        let tree = svelte.parse(code, &NodeType::Function).unwrap();
+        let q = svelte.q(&svelte.function_definition_query(), &NodeType::Function);
+        let name = q.capture_index_for_name(FUNCTION_NAME).unwrap();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&q, tree.root_node(), code.as_bytes());
+        let mut names = Vec::new();
+        while let Some(m) = matches.next() {
+            for c in m.captures.iter().filter(|c| c.index == name) {
+                names.push(c.node.utf8_text(code.as_bytes()).unwrap().to_string());
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn a_component_without_a_script_has_no_functions() {
+        // Markup only: text in it that reads like code is not code.
+        let code = "<h2>Usage</h2>\nconst add = (a, b) => a + b;\n<p>{add(1, 2)}</p>\n";
+        assert_eq!(functions(code), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_script_file_is_all_script() {
+        assert_eq!(functions("export const add = (a, b) => a + b;\n"), vec!["add"]);
+    }
+
+    #[test]
+    fn a_component_script_is_read_in_place() {
+        let code = "<script>\n  function greet() {}\n</script>\n<p>hi</p>\n";
+        assert_eq!(functions(code), vec!["greet"]);
     }
 }

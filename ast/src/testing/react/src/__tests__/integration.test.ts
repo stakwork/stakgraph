@@ -45,7 +45,6 @@ describe("Users API Integration Tests", () => {
 });
 
 // @ast node: IntegrationTest "API Error Handling"
-// @ast edge: Calls -> Endpoint "/users" "routes.ts" [verb=GET]
 // @ast edge: Calls -> Endpoint "/users" "routes.ts" [verb=POST]
 describe("API Error Handling", () => {
   test("returns 404 for non-existent user", async () => {

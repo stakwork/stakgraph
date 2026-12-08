@@ -108,7 +108,9 @@ async fn test_btreemap_test_to_function_edges() -> Result<()> {
     let graph = repo.build_graph_inner::<BTreeMapGraph>().await?;
 
     let calls_edges = graph.count_edges_of_type(EdgeType::Calls);
-    assert_eq!(calls_edges, 326);
+    // Tests reach endpoints by the paths they call, not by an action name
+    // (`Create`, `GetAll`) appearing in their source.
+    assert_eq!(calls_edges, 226);
 
     let contains_edges = graph.count_edges_of_type(EdgeType::Contains);
     assert_eq!(contains_edges, 1527);

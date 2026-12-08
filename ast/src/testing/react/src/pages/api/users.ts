@@ -76,7 +76,7 @@ export async function PATCH(request: NextRequest) {
 // @ast node: Endpoint "/api/users.ts" [verb=PUT]
 // @ast node: Endpoint "/api/users.ts" [verb=DELETE]
 // @ast node: Endpoint "/api/users.ts" [verb=PATCH]
-// @ast node: Request "id"
-// @ast node: Request "id"
+// `searchParams.get("id")` reads a query parameter: it is not a request.
+// @ast absent: Request "id" "src/pages/api/users.ts"
 // @ast node: Var "users"
 // @ast node: DataModel "User"

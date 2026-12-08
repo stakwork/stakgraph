@@ -141,8 +141,11 @@ async fn test_react_graph_upload() -> Result<()> {
     // Requests(14) + Pages(4) + Variables(7) + DataModels(22) + Endpoints(5)
     // UnitTests(3) + IntegrationTests(2) + E2eTests(2) + Files(~11 TSX + others) + Dirs(14)
     // Total approx 187+. We will adjust based on actual test run.
-    assert_eq!(nodes, 217);
-    assert_eq!(edges, 279);
+    // `searchParams.get("id")` twice is not a request.
+    assert_eq!(nodes, 215);
+    // Less: their two CALLS edges, `${API_BASE}${path}` (placeholders only)
+    // reaching GET /users, and a test that GETs /api/users/99999 reaching GET /users.
+    assert_eq!(edges, 275);
 
     Ok(())
 }
