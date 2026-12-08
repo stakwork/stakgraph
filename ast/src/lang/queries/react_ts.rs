@@ -907,8 +907,11 @@ impl Stack for TypeScriptReact {
                     }
                     // The verb is in the options: fetch(url, { method: "POST" }),
                     // new Request(url, { method: "PUT" }), axios({ url, method }).
+                    // A call that may send either names both: `POST,PUT`.
                     "fetch" | "Request" | "NextRequest" | "axios" | "ky" | "superagent" => {
-                        if let Some(v) = super::http_method_option(&inst.body) {
+                        let verbs = super::http_methods_in_call(&inst.body);
+                        if !verbs.is_empty() {
+                            let v = verbs.join(",");
                             inst.add_verb(&v);
                             return Some(v);
                         }

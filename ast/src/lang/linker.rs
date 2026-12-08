@@ -80,15 +80,17 @@ pub fn link_integration_tests<G: Graph>(graph: &mut G) -> Result<()> {
 
         // The endpoints this test calls, read from the paths in its source.
         let mut called: Vec<usize> = Vec::new();
-        for (verb, path) in http_calls_in_test(&t.body) {
+        for call in http_calls_in_test(&t.body) {
             // A path with no verb beside it takes the verbs the test uses; in a
             // test that names none, it is any string that starts with a slash.
-            let verbs = match verb {
-                Some(v) => vec![v],
-                None if test_verbs.is_empty() => continue,
-                None => test_verbs.clone(),
+            let verbs = if !call.verbs.is_empty() {
+                call.verbs
+            } else if test_verbs.is_empty() {
+                continue;
+            } else {
+                test_verbs.clone()
             };
-            for i in endpoints_for_path(&path, &verbs, &routes) {
+            for i in endpoints_for_path(&call.path, &verbs, &routes, !call.elsewhere) {
                 if !called.contains(&i) {
                     called.push(i);
                 }
@@ -120,8 +122,8 @@ pub fn link_integration_tests<G: Graph>(graph: &mut G) -> Result<()> {
                     continue;
                 };
 
-                if let Some(req_verb) = request.meta.get("verb") {
-                    let key = (req_path, req_verb.to_uppercase());
+                for req_verb in request.meta.get("verb").into_iter().flat_map(|v| v.split(',')) {
+                    let key = (req_path.clone(), req_verb.to_uppercase());
                     if let Some(matching_endpoints) = endpoint_index.get(&key) {
                         for ep in matching_endpoints {
                             debug!(
@@ -399,10 +401,13 @@ static INTERPOLATION: LazyLock<Regex> =
 /// `#{id}`, `:id`, `{id}` and `<id>` all become `:param`.
 pub fn normalize_test_path(raw: &str) -> Option<String> {
     let path = match raw.find("://") {
-        Some(pos) => match raw[pos + 3..].find('/') {
-            Some(start) => &raw[pos + 3 + start..],
-            None => "/",
-        },
+        Some(pos) => {
+            let rest = &raw[pos + 3..];
+            match rest.find('/') {
+                Some(start) => &rest[start..],
+                None => "/",
+            }
+        }
         None => raw,
     };
     // A leading placeholder is the base URL: `${base}/api/items`.
@@ -420,6 +425,41 @@ pub fn normalize_test_path(raw: &str) -> Option<String> {
     normalize_backend_path(&path)
 }
 
+/// Whether a test's URL names a host other than the app's usual stand-ins:
+/// localhost, a loopback address, a `.invalid` host (reserved, so only ever
+/// a stand-in), or a base the test is handed (`http://${base}`).
+/// `https://api.github.com/user/repos` is another service, but an in-process
+/// client sends any URL to the app (`app.request("http://moon.game/x")`), so
+/// such a call is not dropped: it reaches a route by its exact path only.
+pub fn on_another_host(raw: &str) -> bool {
+    match raw.find("://") {
+        Some(pos) => {
+            let rest = &raw[pos + 3..];
+            !is_the_apps_host(&rest[..rest.find('/').unwrap_or(rest.len())])
+        }
+        None => false,
+    }
+}
+
+fn is_the_apps_host(authority: &str) -> bool {
+    if authority.contains("${") || authority.contains("#{") {
+        return true;
+    }
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host.starts_with('[') {
+        &host[..host.find(']').map(|i| i + 1).unwrap_or(host.len())]
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.starts_with("127.")
+        || host == "0.0.0.0"
+        || host == "[::1]"
+        || host.ends_with(".invalid")
+}
+
 fn has_literal_segment(path: &str) -> bool {
     path.split('/').any(|s| !s.is_empty() && !s.starts_with(':'))
 }
@@ -431,14 +471,41 @@ pub(crate) fn names_a_route(path: &str, verb_known: bool) -> bool {
     has_literal_segment(path) || (path == "/" && verb_known)
 }
 
-/// The HTTP calls a test's source makes, as (verb, normalized path). The verb
-/// is None where the code does not say it next to the path.
-pub fn http_calls_in_test(body: &str) -> Vec<(Option<String>, String)> {
+/// Whether the text before a path leaves it inside a call's parentheses:
+/// `fetch(` or `request(app).get(` does, Ruby's `post ` does not.
+fn inside_parens(before: &str) -> bool {
+    let mut depth = 0;
+    for c in before.chars().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' if depth == 0 => return true,
+            '(' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A call a test's source makes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestCall {
+    /// The verbs the code names beside the path, empty where it names none;
+    /// a call that may send either names both (`method: isNew ? "POST" : "PUT"`).
+    pub verbs: Vec<String>,
+    /// The path, normalized (`normalize_test_path`).
+    pub path: String,
+    /// On another host (`on_another_host`): it reaches a route by its exact
+    /// path only, never as the tail of a longer one.
+    pub elsewhere: bool,
+}
+
+/// The HTTP calls a test's source makes.
+pub fn http_calls_in_test(body: &str) -> Vec<TestCall> {
     let mut calls = Vec::new();
     for c in VERB_AND_PATH.captures_iter(body) {
         if let Some(path) = normalize_test_path(&c[2]) {
             if names_a_route(&path, true) {
-                calls.push((Some(c[1].to_string()), path));
+                calls.push(TestCall { verbs: vec![c[1].to_string()], path, elsewhere: false });
             }
         }
     }
@@ -447,36 +514,50 @@ pub fn http_calls_in_test(body: &str) -> Vec<(Option<String>, String)> {
             continue;
         };
         let whole = c.get(0).unwrap();
+        // The text before the path, from the start of a word: cut inside
+        // `budget(`, the window would read `get(`.
         let mut from = whole.start().saturating_sub(40);
         while !body.is_char_boundary(from) {
             from -= 1;
         }
+        while let Some(prev) = body[..from].chars().next_back() {
+            if !(prev.is_alphanumeric() || prev == '_' || prev == '$') {
+                break;
+            }
+            from -= prev.len_utf8();
+        }
         let before = &body[from..whole.start()];
-        // The rest of the statement, where a call's options name its verb:
-        // `json("/x", { method: "PUT" })`.
-        let mut to = (whole.end() + 200).min(body.len());
+        // The rest of this call, where its options name its verb:
+        // `json("/x", { method: "PUT" })`. Without parentheses (Ruby's
+        // `post "/x", params: p`) the call ends with its line.
+        let mut to = (whole.end() + 400).min(body.len());
         while !body.is_char_boundary(to) {
             to += 1;
         }
-        let rest = &body[whole.end()..to];
-        let rest = &rest[..rest.find(';').unwrap_or(rest.len())];
-        let verb = if let Some(v) = VERB_BEFORE.captures(before) {
-            Some(v[1].to_uppercase())
-        } else if let Some(v) = crate::lang::queries::http_method_option(rest) {
-            Some(v)
-        } else if OPTIONS_CALL_BEFORE.is_match(before) {
-            Some("GET".to_string())
+        let mut rest = &body[whole.end()..to];
+        if !inside_parens(before) {
+            rest = &rest[..rest.find('\n').unwrap_or(rest.len())];
+        }
+        let verbs = if let Some(v) = VERB_BEFORE.captures(before) {
+            vec![v[1].to_uppercase()]
         } else {
-            None
+            let named = crate::lang::queries::http_methods_in_args(rest);
+            if !named.is_empty() {
+                named
+            } else if OPTIONS_CALL_BEFORE.is_match(before) {
+                vec!["GET".to_string()]
+            } else {
+                Vec::new()
+            }
         };
         // A full URL, or one on a `${base}`, with no verb beside it is data
         // (a server's address in a config), not a call the test makes.
         let raw = &c[1];
-        if verb.is_none() && (raw.contains("://") || !raw.starts_with('/')) {
+        if verbs.is_empty() && (raw.contains("://") || !raw.starts_with('/')) {
             continue;
         }
-        if names_a_route(&path, verb.is_some()) {
-            calls.push((verb, path));
+        if names_a_route(&path, !verbs.is_empty()) {
+            calls.push(TestCall { verbs, path, elsewhere: on_another_host(raw) });
         }
     }
     calls
@@ -490,8 +571,10 @@ fn segments(path: &str) -> Vec<&str> {
 /// same, or the endpoint's is a parameter. A parameter in the called path
 /// (`/users/${id}`) names no particular route, so it does not reach a
 /// literal one (`/users/search`).
+/// Literal segments compare without regard to case, as most routers do
+/// (ASP.NET's `api/Products` is `/api/products`).
 fn segment_matches(f: &str, b: &str) -> bool {
-    f == b || b.starts_with(':')
+    f.eq_ignore_ascii_case(b) || b.starts_with(':')
 }
 
 fn literal_segments(path: &str) -> usize {
@@ -547,8 +630,14 @@ fn endpoint_http_verb(ep: &NodeData) -> Option<String> {
 /// resolve is named without it (`/users` for a test's `/api/users`). A route
 /// on the application itself has its whole path, so it is never such a tail.
 /// Of several, the most specific (`most_specific`). `verbs` empty matches
-/// any verb, and so does an endpoint that answers any.
-pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, String)]) -> Vec<usize> {
+/// any verb, and so does an endpoint that answers any. `suffix` false keeps
+/// to exact paths (a call to another host).
+pub fn endpoints_for_path(
+    path: &str,
+    verbs: &[String],
+    routes: &[(&NodeData, String)],
+    suffix: bool,
+) -> Vec<usize> {
     let verb_ok = |ep: &NodeData| match endpoint_http_verb(ep) {
         Some(v) => verbs.is_empty() || verbs.iter().any(|tv| tv.eq_ignore_ascii_case(&v)),
         None => true,
@@ -565,7 +654,7 @@ pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, St
         .filter(|(_, (ep, p))| verb_ok(ep) && paths_match(path, p))
         .map(|(i, _)| i)
         .collect();
-    if !exact.is_empty() {
+    if !exact.is_empty() || !suffix {
         return most_specific(exact, at);
     }
 
@@ -739,11 +828,13 @@ pub fn normalize_backend_path(path: &str) -> Option<String> {
     Some(normalized)
 }
 
+/// Whether an endpoint answers a request's verb. A request that may send
+/// either of two verbs names both (`POST,PUT`).
 pub fn verbs_match(req: &NodeData, endpoint: &NodeData) -> bool {
     match (req.meta.get("verb"), endpoint.meta.get("verb")) {
-        (Some(req_verb), Some(endpoint_verb)) => {
-            req_verb.to_uppercase() == endpoint_verb.to_uppercase()
-        }
+        (Some(req_verbs), Some(endpoint_verb)) => req_verbs
+            .split(',')
+            .any(|v| v.trim().eq_ignore_ascii_case(endpoint_verb)),
         _ => false,
     }
 }
@@ -809,8 +900,10 @@ mod tests {
 
     #[test]
     fn test_http_calls_in_test() {
-        let calls = |body: &str| http_calls_in_test(body);
-        let one = |verb: Option<&str>, path: &str| vec![(verb.map(String::from), path.to_string())];
+        let calls = |body: &str| pairs(http_calls_in_test(body));
+        let one = |verb: Option<&str>, path: &str| {
+            vec![(verb.map(|v| vec![v.to_string()]).unwrap_or_default(), path.to_string())]
+        };
 
         assert_eq!(calls(r#"request(app).get("/api/users/1")"#), one(Some("GET"), "/api/users/1"));
         assert_eq!(calls(r#"post "/people/#{person.id}/articles", params: p"#), one(Some("POST"), "/people/:param/articles"));
@@ -838,7 +931,7 @@ mod tests {
         // An address in data is not a call.
         assert_eq!(calls(r#"{ name: "hive", url: "https://hive.test/mcp" }"#), Vec::new());
         assert_eq!(calls(r#"json({ urls: [`${indexUrl}/index/catalog`] })"#), Vec::new());
-        assert_eq!(calls(r#"json("/tasks/x", { method: "PATCH" }); get("/y")"#)[0], (Some("PATCH".to_string()), "/tasks/x".to_string()));
+        assert_eq!(calls(r#"json("/tasks/x", { method: "PATCH" }); get("/y")"#)[0], (vec!["PATCH".to_string()], "/tasks/x".to_string()));
     }
 
     #[test]
@@ -865,15 +958,133 @@ mod tests {
             found.into_iter().map(|i| eps[i].name.as_str()).collect()
         };
 
-        assert_eq!(names(endpoints_for_path("/users/7", &get, &routes)), vec!["/users/:id"]);
+        assert_eq!(names(endpoints_for_path("/users/7", &get, &routes, true)), vec!["/users/:id"]);
         // A router mounted under a prefix: the longest endpoint that ends the path.
-        assert_eq!(names(endpoints_for_path("/api/admin/users", &get, &routes)), vec!["/admin/users"]);
+        assert_eq!(names(endpoints_for_path("/api/admin/users", &get, &routes, true)), vec!["/admin/users"]);
         // A parameter in the test's path is no particular route.
-        assert_eq!(names(endpoints_for_path("/users/:param", &get, &routes)), vec!["/users/:id"]);
+        assert_eq!(names(endpoints_for_path("/users/:param", &get, &routes, true)), vec!["/users/:id"]);
         // The verb has to agree: HttpGet is GET, HandleFunc answers any.
-        assert!(endpoints_for_path("/users", &["POST".to_string()], &routes).is_empty());
-        assert_eq!(names(endpoints_for_path("/health", &["POST".to_string()], &routes)), vec!["/health"]);
-        assert_eq!(names(endpoints_for_path("/api/products/search", &get, &routes)), vec!["search"]);
+        assert!(endpoints_for_path("/users", &["POST".to_string()], &routes, true).is_empty());
+        assert_eq!(names(endpoints_for_path("/health", &["POST".to_string()], &routes, true)), vec!["/health"]);
+        assert_eq!(names(endpoints_for_path("/api/products/search", &get, &routes, true)), vec!["search"]);
+    }
+
+    // Review of #1878: each finding as the smallest test that shows it.
+
+    #[test]
+    fn test_options_are_read_inside_the_call() {
+        // (1) No semicolons: the next statement's options are not this call's.
+        let calls = pairs(http_calls_in_test("fetch(\"/a\")\nfetch(\"/b\", { method: \"POST\" })"));
+        assert_eq!(
+            calls,
+            vec![(vec!["GET".to_string()], "/a".to_string()), (vec!["POST".to_string()], "/b".to_string())]
+        );
+    }
+
+    fn pairs(calls: Vec<TestCall>) -> Vec<(Vec<String>, String)> {
+        calls.into_iter().map(|c| (c.verbs, c.path)).collect()
+    }
+
+    #[test]
+    fn test_another_host_reaches_only_its_exact_path() {
+        // (2) A test calling GitHub does not reach this app's GET /repos by
+        // the suffix rule, though a local /user/repos call would.
+        let repos = eps(&[("/repos", "GET")]);
+        let routes: Vec<(&NodeData, String)> =
+            repos.iter().map(|e| (e, normalize_backend_path(&e.name).unwrap())).collect();
+        let calls = http_calls_in_test(r#"fetch("https://api.github.com/user/repos")"#);
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].elsewhere);
+        let reach = |c: &TestCall| endpoints_for_path(&c.path, &c.verbs, &routes, !c.elsewhere);
+        assert!(reach(&calls[0]).is_empty());
+        let local = http_calls_in_test(r#"fetch("http://localhost:3000/user/repos")"#);
+        assert_eq!(reach(&local[0]), vec![0]);
+        // The app's usual stand-ins are its own.
+        for url in [
+            "http://localhost:3000/api/items",
+            "http://127.0.0.1:8080/api/items",
+            "http://strut.invalid/api/items",
+            "http://${base}/api/items",
+        ] {
+            let calls = http_calls_in_test(&format!("fetch(\"{url}\")"));
+            assert_eq!(calls.len(), 1, "{url}");
+            assert!(!calls[0].elsewhere, "{url}");
+        }
+        // An in-process client sends any URL to the app: its exact route.
+        let mcp = eps(&[("/public/mcp", "POST")]);
+        let routes: Vec<(&NodeData, String)> =
+            mcp.iter().map(|e| (e, normalize_backend_path(&e.name).unwrap())).collect();
+        let calls = http_calls_in_test(r#"app.request("http://moon.game/public/mcp", { method: "POST" })"#);
+        assert_eq!(endpoints_for_path(&calls[0].path, &calls[0].verbs, &routes, !calls[0].elsewhere), vec![0]);
+    }
+
+    fn eps(list: &[(&str, &str)]) -> Vec<NodeData> {
+        list.iter()
+            .map(|(name, verb)| {
+                let mut nd = NodeData::name_file(name, "routes.ts");
+                nd.meta.insert("verb".to_string(), verb.to_string());
+                nd
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_literal_routes_win_in_the_exact_pass() -> Result<()> {
+        // (3) For a test's call...
+        let eps = eps(&[("/users/search", "GET"), ("/users/:id", "GET")]);
+        let routes: Vec<(&NodeData, String)> =
+            eps.iter().map(|e| (e, normalize_backend_path(&e.name).unwrap())).collect();
+        let found = endpoints_for_path("/users/search", &["GET".to_string()], &routes, true);
+        assert_eq!(found.iter().map(|&i| eps[i].name.as_str()).collect::<Vec<_>>(), vec!["/users/search"]);
+
+        // ...and for a request.
+        use crate::lang::graphs::ArrayGraph;
+        let mut graph = ArrayGraph::new(String::new(), Language::Typescript);
+        let mut req = NodeData::name_file("/users/search", "src/client.ts");
+        req.meta.insert("verb".to_string(), "GET".to_string());
+        graph.nodes.push(Node::new(NodeType::Request, req));
+        for ep in eps {
+            graph.nodes.push(Node::new(NodeType::Endpoint, ep));
+        }
+        link_api_nodes(&mut graph)?;
+        assert_eq!(graph.edges.len(), 1);
+        assert_eq!(graph.edges[0].target.node_data.name, "/users/search");
+        Ok(())
+    }
+
+    #[test]
+    fn test_literal_segments_ignore_case() {
+        // (4) ASP.NET's `api/Products` is the test's /api/products.
+        let eps = eps(&[("api/Products", "HttpGet")]);
+        let routes: Vec<(&NodeData, String)> =
+            eps.iter().map(|e| (e, normalize_backend_path(&e.name).unwrap())).collect();
+        assert_eq!(endpoints_for_path("/api/products", &["GET".to_string()], &routes, true), vec![0]);
+    }
+
+    #[test]
+    fn test_the_verb_window_starts_on_a_word() {
+        // (7) The window before a path is 40 characters; when it starts inside
+        // `budget(`, `get(` must not read as a verb.
+        let body = format!("budget({}\"/plans\")", " ".repeat(36));
+        assert_eq!(pairs(http_calls_in_test(&body)), vec![(Vec::new(), "/plans".to_string())]);
+    }
+
+    #[test]
+    fn test_method_is_read_at_the_top_of_the_options() {
+        use crate::lang::queries::http_methods_in_call as verbs;
+        // (6) A `method` inside the body is not the request's.
+        assert_eq!(verbs(r#"fetch("/rpc", { body: JSON.stringify({ method: "delete" }) })"#), Vec::<String>::new());
+        // An expression names each verb it may send.
+        assert_eq!(verbs(r#"fetch(url, { method: isNew ? "POST" : "PUT" })"#), vec!["POST", "PUT"]);
+        assert_eq!(verbs(r#"new Request(url, { headers, method: "delete" })"#), vec!["DELETE"]);
+        assert_eq!(verbs(r#"axios({ url, method: "patch" })"#), vec!["PATCH"]);
+        assert_eq!(verbs(r#"fetch(url, { method })"#), Vec::<String>::new());
+        // A request that may send either verb reaches both routes.
+        let mut req = NodeData::name_file("/items", "src/form.ts");
+        req.meta.insert("verb".to_string(), "POST,PUT".to_string());
+        let mut put = NodeData::name_file("/items", "src/routes.ts");
+        put.meta.insert("verb".to_string(), "PUT".to_string());
+        assert!(verbs_match(&req, &put));
     }
 
     #[test]

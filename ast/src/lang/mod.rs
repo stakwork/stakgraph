@@ -830,6 +830,9 @@ impl Lang {
                 let mut cursor_tests = QueryCursor::new();
                 let mut test_matches =
                     cursor_tests.matches(&q_tests, tree_tests.root_node(), code.as_bytes());
+                // The endpoints a test's requests are matched to, normalized
+                // once for the file when its first request needs them.
+                let mut endpoint_routes: Option<Vec<(NodeData, String)>> = None;
 
                 while let Some(tm) = test_matches.next() {
                     let mut caller_name = String::new();
@@ -895,21 +898,32 @@ impl Lang {
                                             if !linker::names_a_route(&path, true) {
                                                 continue;
                                             }
-                                            let verb = req_node
+                                            // A request that may send either
+                                            // verb names both (`POST,PUT`).
+                                            let verbs: Vec<String> = req_node
                                                 .meta
                                                 .get("verb")
-                                                .cloned()
-                                                .unwrap_or_else(|| "GET".to_string());
-                                            let all = graph.find_nodes_by_type(NodeType::Endpoint);
-                                            let routes: Vec<(&NodeData, String)> = all
-                                                .iter()
-                                                .filter_map(|ep| {
-                                                    linker::normalize_backend_path(&ep.name)
-                                                        .map(|p| (ep, p))
-                                                })
-                                                .collect();
+                                                .map(|v| v.split(',').map(String::from).collect())
+                                                .unwrap_or_else(|| vec!["GET".to_string()]);
+                                            let owned = endpoint_routes.get_or_insert_with(|| {
+                                                graph
+                                                    .find_nodes_by_type(NodeType::Endpoint)
+                                                    .into_iter()
+                                                    .filter_map(|ep| {
+                                                        let p = linker::normalize_backend_path(&ep.name)?;
+                                                        Some((ep, p))
+                                                    })
+                                                    .collect()
+                                            });
+                                            let routes: Vec<(&NodeData, String)> =
+                                                owned.iter().map(|(ep, p)| (ep, p.clone())).collect();
                                             let endpoints: Vec<NodeData> =
-                                                linker::endpoints_for_path(&path, &[verb], &routes)
+                                                linker::endpoints_for_path(
+                                                    &path,
+                                                    &verbs,
+                                                    &routes,
+                                                    !linker::on_another_host(&req_node.name),
+                                                )
                                                     .into_iter()
                                                     .map(|i| routes[i].0.clone())
                                                     .collect();

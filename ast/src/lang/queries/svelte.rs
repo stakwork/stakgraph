@@ -73,8 +73,20 @@ impl Stack for Svelte {
             | NodeType::UnitTest
             | NodeType::IntegrationTest
             | NodeType::E2eTest => {
-                // A .svelte file's script, in place; a .js or .ts file whole.
-                let script = Self::script_in_place(code).unwrap_or_else(|| code.to_string());
+                // A component's script, in place; a .js or .ts file whole. A
+                // component with no script has none to read: its markup is
+                // not code, however much of it reads like code. (The queries
+                // for these are TSX ones, so the Svelte grammar's tree would
+                // not do: run on it, they cut names from the wrong bytes.)
+                let script = Self::script_in_place(code).unwrap_or_else(|| {
+                    if code.trim_start().starts_with('<') {
+                        let blank: Vec<u8> =
+                            code.bytes().map(|b| if b == b'\n' { b } else { b' ' }).collect();
+                        String::from_utf8(blank).unwrap_or_default()
+                    } else {
+                        code.to_string()
+                    }
+                });
                 (script, tree_sitter_typescript::LANGUAGE_TSX.into())
             }
             _ => (code.to_string(), self.0.clone()),
@@ -173,7 +185,8 @@ impl Stack for Svelte {
         if call.as_deref() != Some("fetch") {
             return None;
         }
-        let verb = super::http_method_option(&nd.body).unwrap_or_else(|| "GET".to_string());
+        let verbs = super::http_methods_in_call(&nd.body);
+        let verb = if verbs.is_empty() { "GET".to_string() } else { verbs.join(",") };
         nd.add_verb(&verb);
         Some(verb)
     }
@@ -285,5 +298,46 @@ impl Stack for Svelte {
 
         // Unit tests (default)
         NodeType::UnitTest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use streaming_iterator::StreamingIterator;
+    use tree_sitter::QueryCursor;
+
+    fn functions(code: &str) -> Vec<String> {
+        let svelte = Svelte::new();
+        let tree = svelte.parse(code, &NodeType::Function).unwrap();
+        let q = svelte.q(&svelte.function_definition_query(), &NodeType::Function);
+        let name = q.capture_index_for_name(FUNCTION_NAME).unwrap();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(&q, tree.root_node(), code.as_bytes());
+        let mut names = Vec::new();
+        while let Some(m) = matches.next() {
+            for c in m.captures.iter().filter(|c| c.index == name) {
+                names.push(c.node.utf8_text(code.as_bytes()).unwrap().to_string());
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn a_component_without_a_script_has_no_functions() {
+        // Markup only: text in it that reads like code is not code.
+        let code = "<h2>Usage</h2>\nconst add = (a, b) => a + b;\n<p>{add(1, 2)}</p>\n";
+        assert_eq!(functions(code), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_script_file_is_all_script() {
+        assert_eq!(functions("export const add = (a, b) => a + b;\n"), vec!["add"]);
+    }
+
+    #[test]
+    fn a_component_script_is_read_in_place() {
+        let code = "<script>\n  function greet() {}\n</script>\n<p>hi</p>\n";
+        assert_eq!(functions(code), vec!["greet"]);
     }
 }
