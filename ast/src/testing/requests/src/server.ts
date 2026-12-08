@@ -9,6 +9,7 @@ export function mountRoutes(app: Hono, api: Hono) {
   api.post("/widgets", (c) => c.json({ ok: true }));
   app.put("/widgets/:id", (c) => c.json({ ok: true }));
   app.delete("/widgets/:id", (c) => c.json({ ok: true }));
+  app.get("/widgets/featured", (c) => c.json([]));
 }
 
 export function listWidgets(c) {

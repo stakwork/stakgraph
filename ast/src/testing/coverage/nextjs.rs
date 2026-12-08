@@ -221,7 +221,10 @@ async fn test_nextjs_graph_upload() -> Result<()> {
     let (nodes, edges) = graph_ops.get_graph_size().await?;
 
     assert_eq!(nodes, 564);
-    assert_eq!(edges, 1053);
+    // Test links follow the paths and verbs each test calls: four real ones
+    // found (PUT/DELETE /api/users/[id], ...), six that only matched a
+    // substring or another verb gone.
+    assert_eq!(edges, 1051);
 
     Ok(())
 }
@@ -646,17 +649,19 @@ async fn test_nodes_pagination_second_page() -> Result<()> {
 
     assert_eq!(results2.len(), 10);
 
+    // A route file's GET and POST share a name and a file: the start line
+    // tells them apart.
     let page1_identifiers: Vec<_> = results1
         .iter()
-        .map(|(_, nd, _, _, _, _, _, _, _)| (&nd.name, &nd.file))
+        .map(|(_, nd, _, _, _, _, _, _, _)| (&nd.name, &nd.file, nd.start))
         .collect();
     let page2_identifiers: Vec<_> = results2
         .iter()
-        .map(|(_, nd, _, _, _, _, _, _, _)| (&nd.name, &nd.file))
+        .map(|(_, nd, _, _, _, _, _, _, _)| (&nd.name, &nd.file, nd.start))
         .collect();
 
-    for (name, file) in &page2_identifiers {
-        assert!(!page1_identifiers.contains(&(name, file)));
+    for id in &page2_identifiers {
+        assert!(!page1_identifiers.contains(id), "{id:?} is on both pages");
     }
 
     Ok(())
@@ -737,8 +742,9 @@ async fn test_nodes_coverage_tested() -> Result<()> {
         )
         .await?;
 
-    assert_eq!(count, 13);
-    assert_eq!(results.len(), 13);
+    // Two more endpoints are reached by the paths tests call (see test_nextjs_graph_upload).
+    assert_eq!(count, 15);
+    assert_eq!(results.len(), 15);
 
     for (_, _, _, covered, _test_count, _, _, _, _) in &results {
         assert!(*covered);
@@ -768,8 +774,8 @@ async fn test_nodes_coverage_untested() -> Result<()> {
         )
         .await?;
 
-    assert_eq!(count, 8);
-    assert_eq!(results.len(), 8);
+    assert_eq!(count, 6);
+    assert_eq!(results.len(), 6);
 
     for (_, _, _, covered, test_count, _, _, _, _) in &results {
         assert!(!*covered);
@@ -833,8 +839,8 @@ async fn test_nodes_coverage_all() -> Result<()> {
         .await?;
 
     assert_eq!(all_count, 21);
-    assert_eq!(tested_count, 13);
-    assert_eq!(untested_count, 8);
+    assert_eq!(tested_count, 15);
+    assert_eq!(untested_count, 6);
     assert_eq!(all_count, tested_count + untested_count);
 
     Ok(())

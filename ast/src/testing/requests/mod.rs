@@ -1,8 +1,8 @@
 //! Request nodes are HTTP requests, and their links to endpoints are real:
 //! a route definition is not also a request, a `.get(` is a request only on
 //! an HTTP client, a path made of placeholders alone links nowhere, a
-//! request's verb is the one its code names, and a test reaches the
-//! endpoints whose paths it calls.
+//! request's verb is the one its code names, a call reaches the route a
+//! router would pick, and a test reaches the endpoints whose paths it calls.
 
 use crate::lang::graphs::{ArrayGraph, EdgeType, NodeType};
 use crate::lang::{Graph, Lang, NodeData};
@@ -74,6 +74,7 @@ async fn route_definitions_are_not_requests() -> Result<()> {
             ("/widgets", "POST"),
             ("/widgets/:id", "PUT"),
             ("/widgets/:id", "DELETE"),
+            ("/widgets/featured", "GET"),
         ]),
     );
 
@@ -202,6 +203,22 @@ async fn tests_reach_endpoints_by_the_paths_they_call() -> Result<()> {
         reached,
         vec![route("/widgets/:id", "GET")],
         "the test's source holds \"/widgets\", which is not a call to GET or POST /widgets"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn literal_routes_win_over_placeholders() -> Result<()> {
+    let graph = graph().await?;
+    // A literal path reaches the literal route, not also /widgets/:id.
+    assert_eq!(
+        endpoints_called(&graph, "/widgets/featured", "specific.ts"),
+        vec![route("/widgets/featured", "GET")],
+    );
+    // A placeholder reaches the placeholder route, not /widgets/featured.
+    assert_eq!(
+        endpoints_called(&graph, "/widgets/${id}", "client.ts"),
+        vec![route("/widgets/:id", "GET")],
     );
     Ok(())
 }

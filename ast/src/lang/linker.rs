@@ -486,12 +486,45 @@ fn segments(path: &str) -> Vec<&str> {
     path.split('/').filter(|s| !s.is_empty()).collect()
 }
 
-/// A test's path segment reaches an endpoint's segment when they are the
-/// same, or the endpoint's is a parameter. A parameter in the test's path
+/// A called path's segment reaches an endpoint's segment when they are the
+/// same, or the endpoint's is a parameter. A parameter in the called path
 /// (`/users/${id}`) names no particular route, so it does not reach a
 /// literal one (`/users/search`).
 fn segment_matches(f: &str, b: &str) -> bool {
     f == b || b.starts_with(':')
+}
+
+fn literal_segments(path: &str) -> usize {
+    segments(path).iter().filter(|s| !s.starts_with(':')).count()
+}
+
+/// Of the routes a path reaches (indexes, with each one's endpoint and
+/// normalized path from `at`), the ones a router picks: for each verb, those
+/// with the most literal segments. `/tasks/types` reaches `/tasks/types`,
+/// not also `/tasks/:id`.
+fn most_specific<'a>(found: Vec<usize>, at: impl Fn(usize) -> (&'a NodeData, &'a str)) -> Vec<usize> {
+    let mut best: HashMap<Option<String>, usize> = HashMap::new();
+    for &i in &found {
+        let (ep, path) = at(i);
+        let most = best.entry(endpoint_http_verb(ep)).or_insert(0);
+        *most = (*most).max(literal_segments(path));
+    }
+    found
+        .into_iter()
+        .filter(|&i| {
+            let (ep, path) = at(i);
+            best.get(&endpoint_http_verb(ep)) == Some(&literal_segments(path))
+        })
+        .collect()
+}
+
+/// Whether an endpoint is registered on the application itself
+/// (`app.get("/x")`): its name is then its whole path, with no mount prefix
+/// the parser could have missed.
+fn on_the_app(ep: &NodeData) -> bool {
+    ep.meta
+        .get("object")
+        .is_some_and(|o| matches!(o.as_str(), "app" | "server" | "fastify"))
 }
 
 /// The HTTP verb an endpoint answers, read through the framework's spelling
@@ -511,8 +544,10 @@ fn endpoint_http_verb(ep: &NodeData) -> Option<String> {
 /// ((endpoint, normalized path) pairs). An endpoint with the same path wins;
 /// failing that, the longest endpoint path that ends `path` with at least one
 /// literal segment: a router mounted under a prefix the parser did not
-/// resolve is named without it (`/users` for a test's `/api/users`).
-/// `verbs` empty matches any verb, and so does an endpoint that answers any.
+/// resolve is named without it (`/users` for a test's `/api/users`). A route
+/// on the application itself has its whole path, so it is never such a tail.
+/// Of several, the most specific (`most_specific`). `verbs` empty matches
+/// any verb, and so does an endpoint that answers any.
 pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, String)]) -> Vec<usize> {
     let verb_ok = |ep: &NodeData| match endpoint_http_verb(ep) {
         Some(v) => verbs.is_empty() || verbs.iter().any(|tv| tv.eq_ignore_ascii_case(&v)),
@@ -522,18 +557,16 @@ pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, St
     let reaches = |ep_segs: &[&str], tail: &[&str]| {
         tail.iter().zip(ep_segs).all(|(f, b)| segment_matches(f, b))
     };
+    let at = |i: usize| (routes[i].0, routes[i].1.as_str());
 
     let exact: Vec<usize> = routes
         .iter()
         .enumerate()
-        .filter(|(_, (ep, p))| {
-            let ep_segs = segments(p);
-            ep_segs.len() == segs.len() && verb_ok(ep) && reaches(&ep_segs, &segs)
-        })
+        .filter(|(_, (ep, p))| verb_ok(ep) && paths_match(path, p))
         .map(|(i, _)| i)
         .collect();
     if !exact.is_empty() {
-        return exact;
+        return most_specific(exact, at);
     }
 
     let mut best = 0;
@@ -544,6 +577,7 @@ pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, St
             || ep_segs.len() >= segs.len()
             || ep_segs.len() < best
             || !has_literal_segment(p)
+            || on_the_app(ep)
             || !verb_ok(ep)
         {
             continue;
@@ -557,7 +591,7 @@ pub fn endpoints_for_path(path: &str, verbs: &[String], routes: &[(&NodeData, St
             found.push(i);
         }
     }
-    found
+    most_specific(found, at)
 }
 
 pub fn link_api_nodes<G: Graph>(graph: &mut G) -> Result<()> {
@@ -583,18 +617,25 @@ pub fn link_api_nodes<G: Graph>(graph: &mut G) -> Result<()> {
     // Create edges between matching paths and verbs
     let mut i = 0;
     for (req, req_path) in frontend_requests {
-        for (endpoint, normalized) in &backend_endpoints {
-            // A call that is read as both a request and an endpoint
-            // (`axios.post("/users", user)` has a route's shape) does not
-            // request itself.
-            if req.file == endpoint.file && req.start == endpoint.start {
-                continue;
-            }
-            if paths_match(&req_path, normalized) && verbs_match(&req, endpoint) {
-                let edge = Edge::calls(NodeType::Request, &req, NodeType::Endpoint, endpoint);
-                graph.add_edge(&edge);
-                i += 1;
-            }
+        let matched: Vec<usize> = backend_endpoints
+            .iter()
+            .enumerate()
+            .filter(|(_, (endpoint, normalized))| {
+                // A call that is read as both a request and an endpoint
+                // (`axios.post("/users", user)` has a route's shape) does not
+                // request itself.
+                !(req.file == endpoint.file && req.start == endpoint.start)
+                    && paths_match(&req_path, normalized)
+                    && verbs_match(&req, endpoint)
+            })
+            .map(|(j, _)| j)
+            .collect();
+        let at = |j: usize| (&backend_endpoints[j].0, backend_endpoints[j].1.as_str());
+        for j in most_specific(matched, at) {
+            let endpoint = &backend_endpoints[j].0;
+            let edge = Edge::calls(NodeType::Request, &req, NodeType::Endpoint, endpoint);
+            graph.add_edge(&edge);
+            i += 1;
         }
     }
     info!("linked {} api nodes", i);
@@ -707,31 +748,13 @@ pub fn verbs_match(req: &NodeData, endpoint: &NodeData) -> bool {
     }
 }
 
+/// Whether a called path reaches a route of the same length, segment by
+/// segment (`segment_matches`).
 pub fn paths_match(frontend_path: &str, backend_path: &str) -> bool {
-    let frontend_segments: Vec<&str> = frontend_path.split('/').filter(|s| !s.is_empty()).collect();
-    let backend_segments: Vec<&str> = backend_path.split('/').filter(|s| !s.is_empty()).collect();
-
-    // If segments length doesn't match, paths don't match
-    if frontend_segments.len() != backend_segments.len() {
-        return false;
-    }
-
-    // Both paths should start with 'api' if either does
-    if (frontend_segments.first() == Some(&"api") || backend_segments.first() == Some(&"api"))
-        && frontend_segments.first() != backend_segments.first()
-    {
-        return false;
-    }
-
-    frontend_segments
-        .iter()
-        .zip(backend_segments.iter())
-        .all(|(f, b)| {
-            f == b || // exact match
-            (f.starts_with(':') && !b.starts_with(':')) || // frontend parameter matching concrete backend
-            (b.starts_with(':') && !f.starts_with(':')) || // backend parameter matching concrete frontend
-            (f.starts_with(':') && b.starts_with(':')) // both are parameters
-        })
+    let called = segments(frontend_path);
+    let route = segments(backend_path);
+    called.len() == route.len()
+        && called.iter().zip(&route).all(|(f, b)| segment_matches(f, b))
 }
 
 #[cfg(test)]

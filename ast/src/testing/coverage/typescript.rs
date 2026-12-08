@@ -135,8 +135,11 @@ async fn test_typescript_graph_upload() -> Result<()> {
     let graph_ops = setup_typescript_graph().await?;
     let (nodes, edges) = graph_ops.get_graph_size().await?;
 
-    assert_eq!(nodes, 231);
-    assert_eq!(edges, 320, "Expected 320 edges, got {}", edges);
+    // Three route definitions are not also requests.
+    assert_eq!(nodes, 228);
+    // Less: their three CALLS edges, and the four links from them to their own
+    // routes (`GET /` twice).
+    assert_eq!(edges, 313, "Expected 313 edges, got {}", edges);
 
     Ok(())
 }

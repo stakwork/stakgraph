@@ -6,4 +6,10 @@ describe("integration: widgets", () => {
     const res = await fetch("http://localhost:3000/api/widgets/7");
     expect(res.status).toBe(200);
   });
+
+  // The widget list is registered on the application, so its name is its
+  // whole path: the admin listing is another route, not that one under a mount.
+  it("an admin listing is another route", async () => {
+    await fetch("http://localhost:3000/admin/widgets");
+  });
 });

@@ -612,14 +612,17 @@ pub fn query_nodes_with_count(
         .map(|f| f.ignore_dirs.clone())
         .unwrap_or_default();
 
+    // Ends on the start line: nodes in one file can share a name (a route
+    // file's GET and POST), and a tie orders differently from one page's
+    // query to the next, so a node could show on two pages or on none.
     let order_clause = if body_length {
-        "ORDER BY size(n.body) DESC, n.name ASC, n.file ASC"
+        "ORDER BY size(n.body) DESC, n.name ASC, n.file ASC, n.start ASC"
     } else if line_count {
-        "ORDER BY (n.end - n.start) DESC, n.name ASC, n.file ASC"
+        "ORDER BY (n.end - n.start) DESC, n.name ASC, n.file ASC, n.start ASC"
     } else if sort_by_test_count {
-        "ORDER BY test_count DESC, n.name ASC, n.file ASC"
+        "ORDER BY test_count DESC, n.name ASC, n.file ASC, n.start ASC"
     } else {
-        "ORDER BY n.name ASC, n.file ASC"
+        "ORDER BY n.name ASC, n.file ASC, n.start ASC"
     };
 
     let (test_match_clauses, test_count_expr) = if let Some(filters) = &test_filters {
