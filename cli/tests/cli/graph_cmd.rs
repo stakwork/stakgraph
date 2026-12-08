@@ -277,3 +277,44 @@ app.post("/users", (req, res) => {
             && e["target"] == "Function:server.ts:get_users_handler"
     }));
 }
+
+#[test]
+fn graph_parses_es_module_and_commonjs_files() {
+    // `.mjs`, `.cjs`, `.mts` and `.cts` are JavaScript and TypeScript like
+    // `.js` and `.ts`: a repository's scripts are often `.mjs`, and none of
+    // them was parsed.
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let cwd = dir.path().to_string_lossy().to_string();
+    let files = [
+        ("package.json", r#"{ "name": "app", "type": "module" }"#),
+        ("lib.mjs", "export function lockHolder(path) {\n  return path.length;\n}\n"),
+        ("old.cjs", "function legacyRun() {\n  return 1;\n}\nmodule.exports = { legacyRun };\n"),
+        ("typed.mts", "export function typedHelper(n: number): number {\n  return n * 2;\n}\n"),
+        ("conf.cts", "export function confValue(): string {\n  return \"x\";\n}\n"),
+        (
+            "main.ts",
+            "import { lockHolder } from \"./lib.mjs\";\n\nexport function main(): number {\n  return lockHolder(\"a\");\n}\n",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+
+    let json = graph_json(&cwd, &["."]);
+    for (file, function) in [("lib.mjs", "lockHolder"), ("old.cjs", "legacyRun"), ("typed.mts", "typedHelper"), ("conf.cts", "confValue")] {
+        node(&json, &format!("File:{}", file));
+        node(&json, &format!("Function:{}:{}", file, function));
+    }
+
+    // A call from a `.ts` file into a `.mjs` one is a link like any other.
+    let calls: HashSet<(String, String)> = edges(&json)
+        .iter()
+        .filter(|e| e["edge_type"] == "CALLS")
+        .map(|e| (e["source"].as_str().unwrap().to_string(), e["target"].as_str().unwrap().to_string()))
+        .collect();
+    assert!(
+        calls.contains(&("Function:main.ts:main".to_string(), "Function:lib.mjs:lockHolder".to_string())),
+        "calls: {:?}",
+        calls
+    );
+}

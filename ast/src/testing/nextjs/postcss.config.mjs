@@ -3,3 +3,4 @@ const config = {
 };
 
 export default config;
+// @ast node: Var "config"

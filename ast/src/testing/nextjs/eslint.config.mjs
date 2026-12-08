@@ -14,3 +14,5 @@ const eslintConfig = [
 ];
 
 export default eslintConfig;
+// @ast node: Var "compat"
+// @ast node: Var "eslintConfig"

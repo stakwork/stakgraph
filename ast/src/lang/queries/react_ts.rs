@@ -1468,7 +1468,7 @@ impl Stack for TypeScriptReact {
                     resolved_path = resolved_path[2..].to_string();
                 }
 
-                let exts = [".ts", ".tsx", ".js", ".jsx"];
+                let exts = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];
                 if let Some(ext) = exts.iter().find(|&&e| resolved_path.ends_with(e)) {
                     resolved_path = resolved_path.trim_end_matches(ext).to_string();
                 }
