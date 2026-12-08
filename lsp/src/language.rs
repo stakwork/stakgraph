@@ -86,9 +86,11 @@ impl Language {
             Self::Java => vec!["java", "gradle", "gradlew"],
             Self::Bash => vec!["sh"],
             Self::Toml => vec!["toml"],
-            Self::Typescript => vec!["ts", "js", "jsx", "tsx", "mdx", "html", "css"],
-            Self::Svelte => vec!["svelte", "ts", "js", "html", "css"],
-            Self::Angular => vec!["ts", "js", "html", "css"],
+            // ES modules and CommonJS (`.mjs`, `.cjs`) and their TypeScript
+            // twins (`.mts`, `.cts`) are the same languages as `.js` and `.ts`.
+            Self::Typescript => vec!["ts", "js", "jsx", "tsx", "mjs", "cjs", "mts", "cts", "mdx", "html", "css"],
+            Self::Svelte => vec!["svelte", "ts", "js", "mjs", "cjs", "mts", "cts", "html", "css"],
+            Self::Angular => vec!["ts", "js", "mjs", "cjs", "mts", "cts", "html", "css"],
             Self::C => vec!["c", "h"],
             Self::Cpp => vec!["cpp", "hpp", "cc", "cxx", "hxx", "h", "cu"],
             Self::Php => vec!["php"],
@@ -381,6 +383,7 @@ impl FromStr for Language {
             "jsx" => Ok(Language::Typescript),
             "ts" => Ok(Language::Typescript),
             "js" => Ok(Language::Typescript),
+            "mjs" | "cjs" | "mts" | "cts" => Ok(Language::Typescript),
             "typescript" => Ok(Language::Typescript),
             "TypeScript" => Ok(Language::Typescript),
             "javascript" => Ok(Language::Typescript),
