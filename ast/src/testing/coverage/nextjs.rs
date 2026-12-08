@@ -220,11 +220,13 @@ async fn test_nextjs_graph_upload() -> Result<()> {
     let graph_ops = setup_nextjs_graph().await?;
     let (nodes, edges) = graph_ops.get_graph_size().await?;
 
-    assert_eq!(nodes, 564);
+    // The two `.mjs` config files are parsed (#1879): their three variables
+    // (`config`, `compat`, `eslintConfig`) and the file's CONTAINS of each.
+    assert_eq!(nodes, 567);
     // Test links follow the paths and verbs each test calls: four real ones
     // found (PUT/DELETE /api/users/[id], ...), six that only matched a
     // substring or another verb gone.
-    assert_eq!(edges, 1051);
+    assert_eq!(edges, 1054);
 
     Ok(())
 }
