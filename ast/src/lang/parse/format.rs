@@ -667,6 +667,55 @@ impl Lang {
         }
     }
 
+    /// Whether a request-finder match is a route definition instead:
+    /// `app.get("/path", handler)` has the shape of a request, and this
+    /// language's endpoint finders already read the same call as an endpoint.
+    /// A call on an HTTP client library (a `REQUEST_LIB` capture) is always a
+    /// request. `routes` holds the route calls found in `scope`, found once
+    /// and only when a match needs them; `nt` is what `scope`'s tree was
+    /// parsed for.
+    pub(crate) fn is_route_definition(
+        &self,
+        m: &QueryMatch,
+        q: &Query,
+        scope: TreeNode,
+        code: &str,
+        nt: &NodeType,
+        routes: &mut Option<HashSet<(usize, usize)>>,
+    ) -> bool {
+        let mut call = None;
+        for c in m.captures {
+            match q.capture_names()[c.index as usize] {
+                REQUEST_LIB => return false,
+                ROUTE => call = Some((c.node.start_byte(), c.node.end_byte())),
+                _ => {}
+            }
+        }
+        let Some(call) = call else {
+            return false;
+        };
+        routes
+            .get_or_insert_with(|| self.route_calls_in(scope, code, nt))
+            .contains(&call)
+    }
+
+    fn route_calls_in(&self, scope: TreeNode, code: &str, nt: &NodeType) -> HashSet<(usize, usize)> {
+        let mut calls = HashSet::new();
+        for ef in self.lang.endpoint_finders() {
+            let q = self.q(&ef, nt);
+            let mut cursor = QueryCursor::new();
+            let mut matches = cursor.matches(&q, scope, code.as_bytes());
+            while let Some(m) = matches.next() {
+                for c in m.captures {
+                    if q.capture_names()[c.index as usize] == ROUTE {
+                        calls.insert((c.node.start_byte(), c.node.end_byte()));
+                    }
+                }
+            }
+        }
+        calls
+    }
+
     pub fn format_function<G: Graph>(
         &self,
         m: &QueryMatch,
@@ -743,7 +792,18 @@ impl Lang {
                     let mut cursor = QueryCursor::new();
                     let qqq = self.q(&rq, &NodeType::Request);
                     let mut matches = cursor.matches(&qqq, node, code.as_bytes());
+                    let mut routes = None;
                     while let Some(m) = matches.next() {
+                        if self.is_route_definition(
+                            m,
+                            &qqq,
+                            node,
+                            code,
+                            &NodeType::Function,
+                            &mut routes,
+                        ) {
+                            continue;
+                        }
                         let reqs = self.format_endpoint::<G>(
                             m,
                             code,

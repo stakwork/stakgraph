@@ -112,8 +112,10 @@ async fn test_btreemap_test_to_function_edges() -> Result<()> {
 
     let graph = repo.build_graph_inner::<BTreeMapGraph>().await?;
 
+    // Route definitions (`app.get("/person/:id", getPerson)`) are not also
+    // requests, so their functions have no CALLS edge to one.
     let calls_edges = graph.count_edges_of_type(EdgeType::Calls);
-    assert_eq!(calls_edges, 18);
+    assert_eq!(calls_edges, 15);
 
     let contains_edges = graph.count_edges_of_type(EdgeType::Contains);
     assert_eq!(contains_edges, 231);

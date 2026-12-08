@@ -865,7 +865,18 @@ impl Lang {
                                 let rq_q = self.q(&rq, &NodeType::Request);
                                 let mut cursor_r = QueryCursor::new();
                                 let mut matches_r = cursor_r.matches(&rq_q, node, code.as_bytes());
+                                let mut routes = None;
                                 while let Some(mr) = matches_r.next() {
+                                    if self.is_route_definition(
+                                        mr,
+                                        &rq_q,
+                                        node,
+                                        code,
+                                        &NodeType::UnitTest,
+                                        &mut routes,
+                                    ) {
+                                        continue;
+                                    }
                                     if let Ok(reqs) = self
                                         .format_endpoint::<G>(mr, code, file, &rq_q, None, &None)
                                     {

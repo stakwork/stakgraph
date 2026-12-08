@@ -101,7 +101,8 @@ async function getRecentPeople(req: Request, res: Response) {
       .json({ error: "Internal server error" });
   }
 }
-// @ast node: Request "/person/:id"
-// @ast node: Request "/person"
+// Route definitions, not requests: `app.get("/person/:id", getPerson)` is the route itself.
+// @ast absent: Request "/person/:id" "src/routes.ts"
+// @ast absent: Request "/person" "src/routes.ts"
 // @ast node: DataModel "PersonRequest"
 // @ast node: DataModel "PersonResponse"

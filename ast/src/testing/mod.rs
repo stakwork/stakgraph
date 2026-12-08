@@ -22,6 +22,8 @@ pub mod graphs;
 
 #[cfg(test)]
 pub mod monorepo;
+#[cfg(test)]
+pub mod requests;
 pub mod test_backend;
 pub mod test_frontend;
 #[cfg(test)]

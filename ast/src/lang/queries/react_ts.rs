@@ -721,19 +721,42 @@ impl Stack for TypeScriptReact {
                     arguments: (arguments [ (string) (template_string) ] @{ENDPOINT})
                 ) @{ROUTE}
 
-                ;; Matches: axios.get('/api/...'), ky.post('/api/...'), api.get('/api/...') etc.
-                ;; to make it more specific: (#match? @lib "^(axios|ky|superagent|api)$")
+                ;; A `.get(` or `.post(` is a request only when its receiver is
+                ;; an HTTP client: `map.get(key)`, `searchParams.get("id")` and
+                ;; `app.get("/path", handler)` are not.
+
+                ;; Matches: axios.get('/api/...'), ky.post(...), got.put(...), http.get(...)
                 (call_expression
                     function: (member_expression
-                        object: (identifier) @lib
+                        object: (identifier) @{REQUEST_LIB} (#match? @{REQUEST_LIB} "^(axios|ky|got|superagent|needle|https?|[$]http)$")
                         property: (property_identifier) @{REQUEST_CALL} (#match? @{REQUEST_CALL} "^(get|post|put|delete|patch)$")
                     )
-                    arguments: (arguments [ (string) (template_string) ] @{ENDPOINT})
+                    arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT})
+                ) @{ROUTE}
+
+                ;; Matches: api.get('/api/...'), apiClient.post(...), githubApi.get(...)
+                (call_expression
+                    function: (member_expression
+                        object: (identifier) @receiver (#match? @receiver "^(api|apiClient|httpClient|axiosInstance|[A-Za-z_$][A-Za-z0-9_$]*(Api|API))$")
+                        property: (property_identifier) @{REQUEST_CALL} (#match? @{REQUEST_CALL} "^(get|post|put|delete|patch)$")
+                    )
+                    arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT})
+                ) @{ROUTE}
+
+                ;; Matches: client.get('/api/...'), restClient.post('https://...'):
+                ;; a cache or database client is named this way too, so the path
+                ;; has to read as one.
+                (call_expression
+                    function: (member_expression
+                        object: (identifier) @receiver (#match? @receiver "^(client|[a-z][A-Za-z0-9_$]*Client)$") (#not-match? @receiver "^(apiClient|httpClient)$")
+                        property: (property_identifier) @{REQUEST_CALL} (#match? @{REQUEST_CALL} "^(get|post|put|delete|patch)$")
+                    )
+                    arguments: (arguments . [ (string) (template_string) ] @{ENDPOINT} (#match? @{ENDPOINT} "^[\"'`](/|https?://)"))
                 ) @{ROUTE}
 
                 ;; Matches: axios({{ url: '/api/...' }})
                 (call_expression
-                    function: (identifier) @lib (#match? @lib "^(axios|ky|superagent)$")
+                    function: (identifier) @{REQUEST_LIB} (#match? @{REQUEST_LIB} "^(axios|ky|superagent)$")
                     arguments: (arguments
                         (object
                             (pair

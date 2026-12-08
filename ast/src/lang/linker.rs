@@ -384,6 +384,12 @@ pub fn link_api_nodes<G: Graph>(graph: &mut G) -> Result<()> {
     let mut i = 0;
     for (req, req_path) in frontend_requests {
         for (endpoint, normalized) in &backend_endpoints {
+            // A call that is read as both a request and an endpoint
+            // (`axios.post("/users", user)` has a route's shape) does not
+            // request itself.
+            if req.file == endpoint.file && req.start == endpoint.start {
+                continue;
+            }
             if paths_match(&req_path, normalized) && verbs_match(&req, endpoint) {
                 let edge = Edge::calls(NodeType::Request, &req, NodeType::Endpoint, endpoint);
                 graph.add_edge(&edge);
@@ -426,6 +432,13 @@ pub fn normalize_frontend_path(path: &str) -> Option<String> {
         .to_string()
         .trim_start_matches('/')
         .to_string();
+
+    // A path the code builds from placeholders alone (`${workflow}/${runId}`,
+    // `${base}${path}`) names no route: every placeholder matches any segment,
+    // so it would link to every endpoint of its length.
+    if path.contains("${") && !normalized.split('/').any(|s| !s.is_empty() && s != ":param") {
+        return None;
+    }
 
     Some(format!("/{}", normalized))
 }
@@ -541,6 +554,41 @@ mod tests {
             normalize_frontend_path("https://api.example.com/users/${id}"),
             Some("/users/:param".to_string())
         );
+        // Placeholders alone name no route.
+        assert_eq!(normalize_frontend_path("${workflow}/${runId}"), None);
+        assert_eq!(normalize_frontend_path("${voice.url}${path}"), None);
+        assert_eq!(normalize_frontend_path("http://localhost${path}"), None);
+        assert_eq!(normalize_frontend_path("${API}/${a}/${b}"), None);
+        assert_eq!(normalize_frontend_path("/"), Some("/".to_string()));
+        assert_eq!(
+            normalize_frontend_path("${API}/users/${id}"),
+            Some("/users/:param".to_string())
+        );
+    }
+
+    #[test]
+    fn test_link_api_nodes_skips_its_own_call() -> Result<()> {
+        use crate::lang::graphs::ArrayGraph;
+        let mut graph = ArrayGraph::new(String::new(), Language::Typescript);
+
+        // `axios.post("/users", user)` is read as a request and, by its shape,
+        // as an endpoint on the same line: it does not request itself.
+        let mut req = NodeData::name_file_start("/users", "src/api.ts", 7);
+        req.meta.insert("verb".to_string(), "POST".to_string());
+        let mut own = NodeData::name_file_start("/users", "src/api.ts", 7);
+        own.meta.insert("verb".to_string(), "POST".to_string());
+        let mut route = NodeData::name_file_start("/users", "src/routes.ts", 3);
+        route.meta.insert("verb".to_string(), "POST".to_string());
+
+        graph.nodes.push(Node::new(NodeType::Request, req));
+        graph.nodes.push(Node::new(NodeType::Endpoint, own));
+        graph.nodes.push(Node::new(NodeType::Endpoint, route));
+
+        link_api_nodes(&mut graph)?;
+
+        assert_eq!(graph.edges.len(), 1);
+        assert_eq!(graph.edges[0].target.node_data.file, "src/routes.ts");
+        Ok(())
     }
 
     #[test]

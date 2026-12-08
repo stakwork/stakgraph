@@ -48,6 +48,11 @@ pub const ENDPOINT_OBJECT: &str = "endpoint-object";
 pub const ENDPOINT_COMMENT: &str = "endpoint-comment";
 pub const ROUTE: &str = "route";
 pub const REQUEST_CALL: &str = "call";
+/// The receiver of a request call when it is an HTTP client library (axios,
+/// Go's `http`, Python's `requests`). Such a call is a request even where an
+/// endpoint finder also matches it: `axios.post("/users", user)` has the shape
+/// of `app.post("/users", handler)`.
+pub const REQUEST_LIB: &str = "lib";
 pub const VAR_COMMENT: &str = "var-comment";
 pub const ENDPOINT_GROUP: &str = "endpoint-group";
 pub const SERVICE_REGISTRATION: &str = "service-registration";
